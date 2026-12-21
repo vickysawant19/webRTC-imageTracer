@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg: #07090d;
+  --panel: rgba(14, 18, 26, 0.86);
+  --panel-strong: rgba(10, 13, 19, 0.94);
+  --border: rgba(255, 255, 255, 0.12);
+  --accent: #22d3ee;
+  --accent-dim: rgba(34, 211, 238, 0.18);
+  --danger: #f43f5e;
+  --success: #34d399;
+  --warning: #fbbf24;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: #f3f6fa;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Custom crisp range slider for mobile thumbs */
+input[type="range"].tracer-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: pan-x;
+}
+
+input[type="range"].tracer-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+input[type="range"].tracer-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #22d3ee;
+  border: 2px solid #07090d;
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35);
+  margin-top: -7px;
+}
+
+input[type="range"].tracer-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+input[type="range"].tracer-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #22d3ee;
+  border: 2px solid #07090d;
+  box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35);
+}
+
+@keyframes strobePulse {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.08;
+  }
+}
+
+.strobe-active {
+  animation-name: strobePulse;
+  animation-timing-function: steps(1, end);
+  animation-iteration-count: infinite;
+}
+
+.glass-panel {
+  background: var(--panel);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border);
+}
+
+.safe-top {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}

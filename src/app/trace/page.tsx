@@ -1,0 +1,232 @@
+"use client";
+
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowRight, Loader2, Radio } from "lucide-react";
+import { CameraStage, type ViewerTransform } from "@/components/CameraStage";
+import { ClientControls } from "@/components/ClientControls";
+import { StatusHeader } from "@/components/StatusHeader";
+import { useTouchGestures, type GestureDelta } from "@/hooks/useTouchGestures";
+import { useTraceSession } from "@/hooks/useTraceSession";
+import { useWakeLock } from "@/hooks/useWakeLock";
+import { type SignalingMode, normalizeRoomCode } from "@/lib/protocol";
+
+const STROBE_CYCLE = [0, 0.5, 1, 2];
+
+function TraceWorkspace() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawRoom = searchParams.get("room") ?? "";
+  const urlMode = (searchParams.get("mode") as SignalingMode | null) ?? "auto";
+  const roomCode = normalizeRoomCode(rawRoom);
+
+  const [manualCode, setManualCode] = useState("");
+  const [viewer, setViewer] = useState<ViewerTransform>({
+    x: 0,
+    y: 0,
+    scale: 1,
+  });
+  const [localOpacity, setLocalOpacity] = useState<number>(0.6);
+  const [hasCustomOpacity, setHasCustomOpacity] = useState(false);
+  const [strobeHz, setStrobeHz] = useState(0);
+  const [peeking, setPeeking] = useState(false);
+
+  const wake = useWakeLock(true);
+
+  const session = useTraceSession({
+    role: "client",
+    roomCode: roomCode.length >= 4 ? roomCode : "",
+    preferredMode: urlMode,
+  });
+
+  // Follow host's base opacity until user adjusts their local Trace Client slider
+  useEffect(() => {
+    if (!hasCustomOpacity) {
+      setLocalOpacity(session.remoteTransform.opacity);
+    }
+  }, [hasCustomOpacity, session.remoteTransform.opacity]);
+
+  const handleViewerGesture = useCallback((delta: GestureDelta) => {
+    setViewer((prev) => {
+      const nextScale = Math.max(1, Math.min(6, prev.scale * delta.scaleFactor));
+      if (nextScale <= 1.01) {
+        return { x: 0, y: 0, scale: 1 };
+      }
+      const maxOffsetX = (delta.width * (nextScale - 1)) / 2;
+      const maxOffsetY = (delta.height * (nextScale - 1)) / 2;
+      return {
+        scale: nextScale,
+        x: Math.max(-maxOffsetX, Math.min(maxOffsetX, prev.x + delta.dx)),
+        y: Math.max(-maxOffsetY, Math.min(maxOffsetY, prev.y + delta.dy)),
+      };
+    });
+  }, []);
+
+  const gestureHandlers = useTouchGestures({
+    disabled: false,
+    allowRotate: false, // keep wall orientation faithful to host camera
+    onGesture: handleViewerGesture,
+  });
+
+  const handleZoomIn = () => {
+    setViewer((prev) => ({
+      ...prev,
+      scale: Math.min(6, Math.round((prev.scale + 0.5) * 10) / 10),
+    }));
+  };
+
+  const handleZoomOut = () => {
+    setViewer((prev) => {
+      const nextScale = Math.max(1, Math.round((prev.scale - 0.5) * 10) / 10);
+      return nextScale <= 1.01 ? { x: 0, y: 0, scale: 1 } : { ...prev, scale: nextScale };
+    });
+  };
+
+  const handleResetZoom = () => {
+    setViewer({ x: 0, y: 0, scale: 1 });
+  };
+
+  const handleCycleStrobe = () => {
+    setStrobeHz((prev) => {
+      const idx = STROBE_CYCLE.indexOf(prev);
+      return STROBE_CYCLE[(idx + 1) % STROBE_CYCLE.length];
+    });
+  };
+
+  // Show quick join card if no room code in URL
+  if (roomCode.length < 4) {
+    return (
+      <main className="flex min-h-dvh items-center justify-center bg-[#07090d] px-4">
+        <div className="glass-panel w-full max-w-sm rounded-3xl p-6 text-center">
+          <Radio className="mx-auto mb-3 h-8 w-8 text-emerald-300" />
+          <h1 className="text-lg font-bold text-white">Join Still Host</h1>
+          <p className="mt-1 text-xs text-slate-400">
+            Enter the 6-character Room Code shown on Phone 1
+          </p>
+          <form
+            className="mt-5 flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const clean = normalizeRoomCode(manualCode);
+              if (clean.length >= 4) {
+                router.replace(
+                  `/trace?room=${clean}${urlMode !== "auto" ? `&mode=${urlMode}` : ""}`
+                );
+              }
+            }}
+          >
+            <input
+              type="text"
+              autoCapitalize="characters"
+              spellCheck={false}
+              maxLength={8}
+              value={manualCode}
+              onChange={(e) => setManualCode(normalizeRoomCode(e.target.value))}
+              placeholder="ROOM CODE"
+              className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-black/50 px-3 py-3 text-center font-mono text-base font-bold tracking-[0.22em] text-white placeholder:font-sans placeholder:text-xs placeholder:text-slate-500 focus:border-emerald-400/60 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={normalizeRoomCode(manualCode).length < 4}
+              className="flex shrink-0 items-center gap-1 rounded-2xl bg-emerald-400 px-4 py-3 text-sm font-bold text-slate-950 disabled:opacity-40"
+            >
+              Join
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </form>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="relative h-dvh w-full overflow-hidden bg-black">
+      <StatusHeader
+        role="client"
+        roomCode={roomCode}
+        status={session.status}
+        transport={session.activeTransport}
+        peerCount={session.peerCount}
+        latencyMs={session.latencyMs}
+        locked={session.remoteTransform.locked}
+        wakeActive={wake.wakeActive}
+        wakeSupported={wake.wakeSupported}
+        isFullscreen={wake.isFullscreen}
+        transferProgress={session.transferProgress}
+        onToggleWake={() => void wake.toggleWake()}
+        onToggleFullscreen={() => void wake.toggleFullscreen()}
+      />
+
+      <CameraStage
+        stream={session.remoteStream}
+        overlaySrc={session.remoteImage?.dataUrl ?? null}
+        overlayNaturalSize={
+          session.remoteImage
+            ? {
+                width: session.remoteImage.width,
+                height: session.remoteImage.height,
+              }
+            : null
+        }
+        transform={session.remoteTransform}
+        opacityOverride={localOpacity}
+        strobeHz={strobeHz}
+        hideOverlay={peeking}
+        fallbackAspect={session.cameraAspect}
+        viewerTransform={viewer}
+        gestureHandlers={gestureHandlers}
+        emptyState={
+          <div className="glass-panel max-w-xs rounded-3xl p-5 text-center">
+            <Loader2 className="mx-auto mb-2.5 h-7 w-7 animate-spin text-emerald-300" />
+            <h2 className="text-sm font-semibold text-white">
+              {session.status === "connected"
+                ? "Receiving Video Stream…"
+                : session.status === "error"
+                ? "Connection Issue"
+                : "Connecting to Still Host"}
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+              {session.statusDetail ||
+                `Looking for room ${roomCode}. Keep Phone 1 open on Still Host.`}
+            </p>
+            <div className="mt-3 rounded-xl bg-white/5 px-3 py-1.5 font-mono text-sm font-bold tracking-[0.22em] text-cyan-200">
+              {roomCode}
+            </div>
+          </div>
+        }
+      />
+
+      <ClientControls
+        localOpacity={localOpacity}
+        onChangeOpacity={(val) => {
+          setHasCustomOpacity(true);
+          setLocalOpacity(val);
+        }}
+        strobeHz={strobeHz}
+        onCycleStrobe={handleCycleStrobe}
+        peeking={peeking}
+        onPeekStart={() => setPeeking(true)}
+        onPeekEnd={() => setPeeking(false)}
+        viewerScale={viewer.scale}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onResetZoom={handleResetZoom}
+        onRequestSync={() => session.requestSync()}
+      />
+    </main>
+  );
+}
+
+export default function TracePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex h-dvh items-center justify-center bg-black text-xs text-slate-400">
+          Loading Trace Client…
+        </div>
+      }
+    >
+      <TraceWorkspace />
+    </Suspense>
+  );
+}
