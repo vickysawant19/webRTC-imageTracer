@@ -42,6 +42,11 @@ import {
   saveHostSession,
   type SavedHostSession,
 } from "@/lib/sessionStore";
+import {
+  STARTER_TEMPLATES,
+  renderStarterTemplate,
+  type StarterTemplate,
+} from "@/lib/starterTemplates";
 
 const GRID_CYCLE: GridMode[] = ["off", "3x3", "8x8", "cross"];
 const FILTER_CYCLE: FilterMode[] = [
@@ -642,6 +647,21 @@ function HostWorkspace() {
     [edgeThreshold, invertEdge, lineColor, lineThickness, runFilterAndSync, updateTransform]
   );
 
+  const handleSelectTemplate = useCallback(
+    async (template: StarterTemplate) => {
+      setUiError(null);
+      try {
+        const rendered = await renderStarterTemplate(template);
+        await handleConfirmTextOverlay(rendered);
+      } catch (err) {
+        setUiError(
+          err instanceof Error ? err.message : "Could not load template."
+        );
+      }
+    },
+    [handleConfirmTextOverlay]
+  );
+
   const handleToggleTimelapse = useCallback(() => {
     if (timelapse.recording) {
       timelapse.stop();
@@ -749,13 +769,25 @@ function HostWorkspace() {
         </button>
       )}
 
-      {/* Non-blocking upload / resume prompt when camera is live but no image selected */}
+      {/* Non-blocking upload / resume / starter-template prompt when camera is live but no image selected */}
       {camera.stream && !processedImage && !uiError && (
         <div className="pointer-events-none fixed inset-x-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center gap-2.5 px-6">
           <div className="glass-panel rounded-2xl px-4 py-3 text-center text-xs text-slate-300 shadow-xl">
             <ImagePlus className="mx-auto mb-1.5 h-5 w-5 text-cyan-300" />
             Tap <strong className="text-white">Upload</strong> or{" "}
             <strong className="text-white">T</strong> below to add an image or lettering
+            <div className="pointer-events-auto mt-2.5 flex flex-wrap justify-center gap-1.5 border-t border-white/10 pt-2.5">
+              {STARTER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => void handleSelectTemplate(tpl)}
+                  className="rounded-full border border-cyan-400/25 bg-cyan-400/10 px-2.5 py-1 text-[10px] font-medium text-cyan-200 transition hover:bg-cyan-400/20 active:scale-95"
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
           </div>
           {savedSession && (
             <button

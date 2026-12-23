@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.475.0",
     "next": "^15.2.0",
     "peerjs": "^1.5.4",

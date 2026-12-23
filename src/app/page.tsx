@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -8,10 +8,15 @@ import {
   Globe,
   Hand,
   Lock,
+  QrCode,
   ScanLine,
   Sparkles,
   Wifi,
 } from "lucide-react";
+import {
+  QrScannerModal,
+  type ScannedRoomResult,
+} from "@/components/QrScannerModal";
 import {
   SignalingMode,
   generateRoomCode,
@@ -29,6 +34,7 @@ export default function HomePage() {
   const [joinCode, setJoinCode] = useState("");
   const [mode, setMode] = useState<SignalingMode>("auto");
   const [lanStatus, setLanStatus] = useState<LanStatus | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   useEffect(() => {
     fetch("/api/lan-info", { cache: "no-store" })
@@ -52,6 +58,16 @@ export default function HomePage() {
     const modeQuery = mode !== "auto" ? `&mode=${mode}` : "";
     router.push(`/trace?room=${cleaned}${modeQuery}`);
   };
+
+  const handleQrDetected = useCallback(
+    (res: ScannedRoomResult) => {
+      setScannerOpen(false);
+      const targetMode = res.mode ?? mode;
+      const modeQuery = targetMode !== "auto" ? `&mode=${targetMode}` : "";
+      router.push(`/trace?room=${res.roomCode}${modeQuery}`);
+    },
+    [mode, router]
+  );
 
   const resolvedIsLocal =
     mode === "local" || (mode === "auto" && Boolean(lanStatus?.localWsEnabled));
@@ -112,7 +128,7 @@ export default function HomePage() {
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
               Keep this phone still on a tripod aimed at the wall or paper.
-              Upload an image, convert to line art, zoom/drag/rotate, and lock it
+              Upload an image, convert to line art, warp perspective, and lock it
               in place.
             </p>
             <div className="mt-3 flex flex-wrap gap-1.5 text-[10px] text-slate-300">
@@ -120,7 +136,7 @@ export default function HomePage() {
                 <Lock className="h-2.5 w-2.5 text-amber-300" /> Lockable Overlay
               </span>
               <span className="inline-flex items-center gap-1 rounded-full bg-white/5 px-2 py-0.5">
-                <Sparkles className="h-2.5 w-2.5 text-cyan-300" /> Edge Filter
+                <Sparkles className="h-2.5 w-2.5 text-cyan-300" /> Edge Filter & Warp
               </span>
             </div>
           </button>
@@ -140,11 +156,19 @@ export default function HomePage() {
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-400">
               Hold this phone in your hand while tracing. Zoom into details,
-              adjust opacity, blink the overlay, or hold to peek without moving
-              the Host.
+              split-wipe compare, boost pencil contrast, or control Host remotely.
             </p>
 
             <form onSubmit={handleJoinClient} className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                aria-label="Scan Host QR code"
+                title="Scan Host QR code"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-400/15 text-emerald-200 transition hover:bg-emerald-400/25 active:scale-95"
+              >
+                <QrCode className="h-5 w-5" />
+              </button>
               <input
                 type="text"
                 inputMode="text"
@@ -155,12 +179,12 @@ export default function HomePage() {
                 placeholder="ROOM CODE"
                 value={joinCode}
                 onChange={(e) => setJoinCode(normalizeRoomCode(e.target.value))}
-                className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-black/50 px-4 py-3 text-center font-mono text-base font-bold tracking-[0.22em] text-white placeholder:font-sans placeholder:text-xs placeholder:font-medium placeholder:tracking-widest placeholder:text-slate-500 focus:border-emerald-400/60 focus:outline-none"
+                className="min-w-0 flex-1 rounded-2xl border border-white/15 bg-black/50 px-3 py-3 text-center font-mono text-base font-bold tracking-[0.22em] text-white placeholder:font-sans placeholder:text-xs placeholder:font-medium placeholder:tracking-widest placeholder:text-slate-500 focus:border-emerald-400/60 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={normalizeRoomCode(joinCode).length < 4}
-                className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-emerald-400 px-5 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-emerald-400 px-4 py-3 text-sm font-bold text-slate-950 transition hover:bg-emerald-300 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Trace
                 <ArrowRight className="h-4 w-4" />
@@ -210,6 +234,13 @@ export default function HomePage() {
           </p>
         )}
       </div>
+
+      <QrScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={handleQrDetected}
+      />
     </main>
   );
 }
+

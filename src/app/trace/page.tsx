@@ -2,9 +2,17 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, Loader2, Radio } from "lucide-react";
-import { CameraStage, type ViewerTransform } from "@/components/CameraStage";
+import { ArrowRight, Loader2, QrCode, Radio } from "lucide-react";
+import {
+  CameraStage,
+  type VideoEnhanceMode,
+  type ViewerTransform,
+} from "@/components/CameraStage";
 import { ClientControls } from "@/components/ClientControls";
+import {
+  QrScannerModal,
+  type ScannedRoomResult,
+} from "@/components/QrScannerModal";
 import { StatusHeader } from "@/components/StatusHeader";
 import { useTouchGestures, type GestureDelta } from "@/hooks/useTouchGestures";
 import { useTraceSession } from "@/hooks/useTraceSession";
@@ -16,6 +24,7 @@ import {
 } from "@/lib/protocol";
 
 const STROBE_CYCLE = [0, 0.5, 1, 2];
+const VIDEO_FILTER_CYCLE: VideoEnhanceMode[] = ["none", "pencil-boost", "mono-boost"];
 
 function clampViewer(
   x: number,
@@ -44,6 +53,7 @@ function TraceWorkspace() {
   const roomCode = normalizeRoomCode(rawRoom);
 
   const [manualCode, setManualCode] = useState("");
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [viewer, setViewer] = useState<ViewerTransform>({
     x: 0,
     y: 0,
@@ -53,6 +63,8 @@ function TraceWorkspace() {
   const [hasCustomOpacity, setHasCustomOpacity] = useState(false);
   const [strobeHz, setStrobeHz] = useState(0);
   const [peeking, setPeeking] = useState(false);
+  const [splitWipe, setSplitWipe] = useState<number | null>(null);
+  const [videoFilter, setVideoFilter] = useState<VideoEnhanceMode>("none");
 
   const wake = useWakeLock(true);
 
@@ -133,6 +145,13 @@ function TraceWorkspace() {
     });
   }, []);
 
+  const handleCycleVideoFilter = useCallback(() => {
+    setVideoFilter((prev) => {
+      const idx = VIDEO_FILTER_CYCLE.indexOf(prev);
+      return VIDEO_FILTER_CYCLE[(idx + 1) % VIDEO_FILTER_CYCLE.length];
+    });
+  }, []);
+
   const handleChangeOpacity = useCallback((val: number) => {
     setHasCustomOpacity(true);
     setLocalOpacity(val);
@@ -144,10 +163,21 @@ function TraceWorkspace() {
   const { sendRemoteCommand } = session;
 
   const handleRemoteCommand = useCallback(
-    (action: RemoteCommandAction) => {
-      sendRemoteCommand(action);
+    (action: RemoteCommandAction, dx?: number, dy?: number) => {
+      sendRemoteCommand(action, dx, dy);
     },
     [sendRemoteCommand]
+  );
+
+  const handleQrDetected = useCallback(
+    (res: ScannedRoomResult) => {
+      setScannerOpen(false);
+      const targetMode = res.mode ?? urlMode;
+      router.replace(
+        `/trace?room=${res.roomCode}${targetMode !== "auto" ? `&mode=${targetMode}` : ""}`
+      );
+    },
+    [router, urlMode]
   );
 
   // Show quick join card if no room code in URL
@@ -158,7 +188,7 @@ function TraceWorkspace() {
           <Radio className="mx-auto mb-3 h-8 w-8 text-emerald-300" />
           <h1 className="text-lg font-bold text-white">Join Still Host</h1>
           <p className="mt-1 text-xs text-slate-400">
-            Enter the 6-character Room Code shown on Phone 1
+            Scan Phone 1&apos;s QR code or enter the 6-character Room Code
           </p>
           <form
             className="mt-5 flex gap-2"
@@ -172,6 +202,15 @@ function TraceWorkspace() {
               }
             }}
           >
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              aria-label="Scan Host QR code"
+              title="Scan Host QR code"
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-400/15 text-emerald-200 transition hover:bg-emerald-400/25 active:scale-95"
+            >
+              <QrCode className="h-5 w-5" />
+            </button>
             <input
               type="text"
               autoCapitalize="characters"
@@ -192,6 +231,12 @@ function TraceWorkspace() {
             </button>
           </form>
         </div>
+
+        <QrScannerModal
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onDetected={handleQrDetected}
+        />
       </main>
     );
   }
@@ -230,6 +275,8 @@ function TraceWorkspace() {
         opacityOverride={localOpacity}
         strobeHz={strobeHz}
         hideOverlay={peeking}
+        splitWipe={splitWipe}
+        videoFilter={videoFilter}
         fallbackAspect={session.cameraAspect}
         viewerTransform={viewer}
         gestureHandlers={gestureHandlers}
@@ -268,7 +315,12 @@ function TraceWorkspace() {
         onResetZoom={handleResetZoom}
         onRequestSync={session.requestSync}
         hostStatus={session.hostStatus}
+        hostLocked={session.remoteTransform.locked}
         onRemoteCommand={handleRemoteCommand}
+        splitWipe={splitWipe}
+        onChangeSplitWipe={setSplitWipe}
+        videoFilter={videoFilter}
+        onCycleVideoFilter={handleCycleVideoFilter}
       />
     </main>
   );
@@ -287,4 +339,5 @@ export default function TracePage() {
     </Suspense>
   );
 }
+
 

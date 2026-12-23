@@ -21,6 +21,8 @@ export interface ViewerTransform {
   scale: number;
 }
 
+export type VideoEnhanceMode = "none" | "pencil-boost" | "mono-boost";
+
 interface CameraStageProps {
   stream: MediaStream | null;
   mirrored?: boolean;
@@ -33,6 +35,10 @@ interface CameraStageProps {
   strobeHz?: number;
   /** Temporarily hide overlay (hold-to-peek) */
   hideOverlay?: boolean;
+  /** Optional split-screen curtain position (0..1) comparing overlay vs live paper */
+  splitWipe?: number | null;
+  /** Optional live camera contrast boost to make faint pencil strokes pop */
+  videoFilter?: VideoEnhanceMode;
   /** Fallback video aspect ratio before metadata loads */
   fallbackAspect?: number | null;
   /** Optional outer viewer zoom & pan (Trace Client) */
@@ -109,6 +115,8 @@ export const CameraStage = memo(function CameraStage({
   opacityOverride,
   strobeHz = 0,
   hideOverlay = false,
+  splitWipe = null,
+  videoFilter = "none",
   fallbackAspect = null,
   viewerTransform,
   gestureHandlers,
@@ -315,6 +323,16 @@ export const CameraStage = memo(function CameraStage({
   const effectiveGestureHandlers =
     perspectiveEditMode || anchorEditMode ? undefined : gestureHandlers;
 
+  const videoCssFilter =
+    videoFilter === "pencil-boost"
+      ? "contrast(1.32) brightness(0.96)"
+      : videoFilter === "mono-boost"
+      ? "grayscale(1) contrast(1.42) brightness(0.98)"
+      : undefined;
+
+  const wipePct =
+    splitWipe !== null ? Math.max(0, Math.min(1, splitWipe)) * 100 : null;
+
   return (
     <div
       ref={containerRef}
@@ -364,6 +382,7 @@ export const CameraStage = memo(function CameraStage({
             className="h-full w-full object-fill"
             style={{
               transform: mirrored ? "scaleX(-1)" : undefined,
+              filter: videoCssFilter,
             }}
           />
 
@@ -377,6 +396,10 @@ export const CameraStage = memo(function CameraStage({
                 animationDuration:
                   strobeDurationSec > 0 ? `${strobeDurationSec}s` : undefined,
                 mixBlendMode: blendMode,
+                clipPath:
+                  wipePct !== null
+                    ? `inset(0 ${100 - wipePct}% 0 0)`
+                    : undefined,
               }}
             >
               <div
@@ -409,6 +432,14 @@ export const CameraStage = memo(function CameraStage({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* Split-Wipe comparison curtain divider line */}
+          {overlaySrc && wipePct !== null && !hideOverlay && (
+            <div
+              className="pointer-events-none absolute inset-y-0 z-10 w-0.5 bg-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.9)]"
+              style={{ left: `${wipePct}%` }}
+            />
           )}
 
           {/* Interactive 4-Corner Perspective Handles (Host warp mode only) */}
