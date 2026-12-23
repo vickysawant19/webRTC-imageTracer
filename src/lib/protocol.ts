@@ -6,6 +6,21 @@ export type GridMode = "off" | "3x3" | "8x8" | "cross";
 export type FilterMode = "original" | "sketch-dark" | "edge-cyan" | "edge-white";
 export type BlendMode = "normal" | "multiply" | "screen";
 
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+/** Four normalized corner positions [TL, TR, BR, BL] relative to overlay box (default 0..1) */
+export type PerspectiveCorners = [Point2D, Point2D, Point2D, Point2D];
+
+/** Physical wall/paper tape calibration pin normalized (0..1) relative to aspect-locked stage */
+export interface AnchorPin {
+  id: string;
+  x: number;
+  y: number;
+}
+
 export interface OverlayTransform {
   /** Normalized horizontal offset relative to Camera Frame Stage width (-1..1) */
   x: number;
@@ -27,6 +42,10 @@ export interface OverlayTransform {
   filterMode: FilterMode;
   /** CSS blend mode for compositing overlay over live camera */
   blendMode?: BlendMode;
+  /** Optional 4-corner perspective keystone warp [TL, TR, BR, BL] */
+  perspective?: PerspectiveCorners;
+  /** Optional physical wall/paper anchor crosshairs for tripod bump recovery */
+  anchors?: AnchorPin[];
 }
 
 export const DEFAULT_OVERLAY_TRANSFORM: OverlayTransform = {

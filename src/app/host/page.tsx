@@ -14,7 +14,9 @@ import { CameraStage } from "@/components/CameraStage";
 import { HostControls } from "@/components/HostControls";
 import { PairingModal } from "@/components/PairingModal";
 import { StatusHeader } from "@/components/StatusHeader";
+import { TextTraceModal } from "@/components/TextTraceModal";
 import { useCamera } from "@/hooks/useCamera";
+import { useTimelapse } from "@/hooks/useTimelapse";
 import { useTouchGestures, type GestureDelta } from "@/hooks/useTouchGestures";
 import { useTraceSession, type SyncedImage } from "@/hooks/useTraceSession";
 import { useWakeLock } from "@/hooks/useWakeLock";
@@ -28,6 +30,7 @@ import {
   type FilterMode,
   type GridMode,
   type OverlayTransform,
+  type PerspectiveCorners,
   type RemoteCommandAction,
   type SignalingMode,
   generateRoomCode,
@@ -82,6 +85,7 @@ function HostWorkspace() {
 
   const camera = useCamera(true);
   const wake = useWakeLock(true);
+  const timelapse = useTimelapse(camera.stream, camera.facing === "user");
 
   const [transform, setTransform] = useState<OverlayTransform>(
     DEFAULT_OVERLAY_TRANSFORM
@@ -97,6 +101,9 @@ function HostWorkspace() {
   const [isFiltering, setIsFiltering] = useState(false);
   const [strobeHz, setStrobeHz] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [perspectiveEditMode, setPerspectiveEditMode] = useState(false);
+  const [anchorEditMode, setAnchorEditMode] = useState(false);
+  const [textModalOpen, setTextModalOpen] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
 
@@ -556,6 +563,93 @@ function HostWorkspace() {
     onGestureEnd: handleGestureEnd,
   });
 
+  // Auto-exit perspective edit mode when overlay is locked
+  useEffect(() => {
+    if (transform.locked && perspectiveEditMode) {
+      setPerspectiveEditMode(false);
+    }
+  }, [perspectiveEditMode, transform.locked]);
+
+  const handleUpdatePerspective = useCallback(
+    (corners: PerspectiveCorners) => {
+      updateTransform((prev) => ({ ...prev, perspective: corners }));
+    },
+    [updateTransform]
+  );
+
+  const handleResetPerspective = useCallback(() => {
+    updateTransform((prev) => ({ ...prev, perspective: undefined }));
+  }, [updateTransform]);
+
+  const handleTogglePerspectiveMode = useCallback(() => {
+    setAnchorEditMode(false);
+    setPerspectiveEditMode((v) => !v);
+  }, []);
+
+  const handleToggleAnchorMode = useCallback(() => {
+    setPerspectiveEditMode(false);
+    setAnchorEditMode((v) => !v);
+  }, []);
+
+  const handleAddAnchor = useCallback(
+    (x: number, y: number) => {
+      hapticPulse(10);
+      updateTransform((prev) => {
+        const existing = prev.anchors ?? [];
+        if (existing.length >= 6) return prev;
+        return {
+          ...prev,
+          anchors: [
+            ...existing,
+            { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`, x, y },
+          ],
+        };
+      });
+    },
+    [updateTransform]
+  );
+
+  const handleRemoveAnchor = useCallback(
+    (id: string) => {
+      hapticPulse(8);
+      updateTransform((prev) => ({
+        ...prev,
+        anchors: (prev.anchors ?? []).filter((a) => a.id !== id),
+      }));
+    },
+    [updateTransform]
+  );
+
+  const handleClearAnchors = useCallback(() => {
+    updateTransform((prev) => ({ ...prev, anchors: [] }));
+  }, [updateTransform]);
+
+  const handleConfirmTextOverlay = useCallback(
+    async (img: SyncedImage) => {
+      clearFilterCache();
+      setSavedSession(null);
+      setRawImage(img);
+      updateTransform((prev) => ({ ...prev, filterMode: "original" }));
+      await runFilterAndSync(
+        img,
+        "original",
+        edgeThreshold,
+        invertEdge,
+        lineColor,
+        lineThickness
+      );
+    },
+    [edgeThreshold, invertEdge, lineColor, lineThickness, runFilterAndSync, updateTransform]
+  );
+
+  const handleToggleTimelapse = useCallback(() => {
+    if (timelapse.recording) {
+      timelapse.stop();
+    } else {
+      void timelapse.start(timelapse.intervalSec);
+    }
+  }, [timelapse]);
+
   const handleRegenerateCode = useCallback(() => {
     const next = generateRoomCode(6);
     setRoomCode(next);
@@ -610,6 +704,39 @@ function HostWorkspace() {
         </div>
       )}
 
+      {/* Active Mode Banner: 4-Corner Warp or Wall Calibration Pins */}
+      {(perspectiveEditMode || anchorEditMode) && (
+        <div className="fixed left-1/2 top-14 z-30 -translate-x-1/2">
+          <div className="glass-panel flex items-center gap-2 rounded-full border border-cyan-400/40 px-3.5 py-1.5 text-[11px] font-medium text-slate-100 shadow-xl">
+            <span>
+              {perspectiveEditMode
+                ? "Drag 4 cyan corners to match tilted wall"
+                : "Tap wall marks to pin · Tap pin to remove"}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setPerspectiveEditMode(false);
+                setAnchorEditMode(false);
+              }}
+              className="rounded-full bg-cyan-400 px-2.5 py-0.5 text-[10px] font-bold text-slate-950"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle Live Time-Lapse Recording Indicator */}
+      {timelapse.recording && (
+        <div className="pointer-events-none fixed left-3 top-14 z-20">
+          <div className="glass-panel flex items-center gap-1.5 rounded-full border border-rose-500/40 px-2.5 py-1 font-mono text-[10px] font-semibold text-rose-200">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+            REC {timelapse.frameCount}f
+          </div>
+        </div>
+      )}
+
       {/* Quick floating pair pill when nobody is connected yet */}
       {session.peerCount === 0 && !pairingOpen && roomCode && (
         <button
@@ -627,8 +754,8 @@ function HostWorkspace() {
         <div className="pointer-events-none fixed inset-x-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center gap-2.5 px-6">
           <div className="glass-panel rounded-2xl px-4 py-3 text-center text-xs text-slate-300 shadow-xl">
             <ImagePlus className="mx-auto mb-1.5 h-5 w-5 text-cyan-300" />
-            Tap <strong className="text-white">Upload</strong> below to add an
-            image to trace
+            Tap <strong className="text-white">Upload</strong> or{" "}
+            <strong className="text-white">T</strong> below to add an image or lettering
           </div>
           {savedSession && (
             <button
@@ -644,11 +771,11 @@ function HostWorkspace() {
       )}
 
       {/* Transient error toast */}
-      {uiError && (
+      {(uiError || timelapse.error) && (
         <div className="fixed inset-x-4 top-20 z-40 mx-auto flex max-w-sm items-center justify-between gap-2 rounded-2xl border border-rose-500/40 bg-rose-950/90 px-3.5 py-2.5 text-xs text-rose-100 shadow-xl">
           <span className="flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-300" />
-            {uiError}
+            {uiError || timelapse.error}
           </span>
           <button
             type="button"
@@ -673,6 +800,11 @@ function HostWorkspace() {
         strobeHz={strobeHz}
         gestureHandlers={gestureHandlers}
         showOutlineHint={isDragging}
+        perspectiveEditMode={perspectiveEditMode}
+        onUpdatePerspective={handleUpdatePerspective}
+        anchorEditMode={anchorEditMode}
+        onAddAnchor={handleAddAnchor}
+        onRemoveAnchor={handleRemoveAnchor}
         onVideoDimensions={handleVideoDimensions}
         onStageResize={handleStageResize}
         emptyState={
@@ -725,11 +857,23 @@ function HostWorkspace() {
         cameraZoom={camera.cameraZoom}
         cameraQuality={camera.quality}
         strobeHz={strobeHz}
+        perspectiveEditMode={perspectiveEditMode}
+        anchorEditMode={anchorEditMode}
+        timelapseSupported={timelapse.supported}
+        timelapseRecording={timelapse.recording}
+        timelapseFrames={timelapse.frameCount}
+        timelapseInterval={timelapse.intervalSec}
+        timelapseReady={Boolean(timelapse.downloadUrl)}
         onChangeStrobe={setStrobeHz}
         onPickFile={(f) => void handlePickFile(f)}
+        onOpenTextModal={() => setTextModalOpen(true)}
         onClearImage={handleClearImage}
         onUpdateTransform={updateTransform}
         onResetTransform={handleResetTransform}
+        onTogglePerspectiveMode={handleTogglePerspectiveMode}
+        onResetPerspective={handleResetPerspective}
+        onToggleAnchorMode={handleToggleAnchorMode}
+        onClearAnchors={handleClearAnchors}
         onChangeFilter={handleChangeFilter}
         onChangeEdgeThreshold={handleEdgeThreshold}
         onToggleInvertEdge={handleToggleInvertEdge}
@@ -740,6 +884,15 @@ function HostWorkspace() {
         onToggleFocusLock={() => void camera.toggleFocusLock()}
         onChangeCameraZoom={(z) => void camera.setCameraZoom(z)}
         onChangeCameraQuality={(q) => void camera.setQuality(q)}
+        onChangeTimelapseInterval={timelapse.setIntervalSec}
+        onToggleTimelapse={handleToggleTimelapse}
+        onDownloadTimelapse={timelapse.triggerDownload}
+      />
+
+      <TextTraceModal
+        open={textModalOpen}
+        onClose={() => setTextModalOpen(false)}
+        onConfirm={(img) => void handleConfirmTextOverlay(img)}
       />
 
       <PairingModal

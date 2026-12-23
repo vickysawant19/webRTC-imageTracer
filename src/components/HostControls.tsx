@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronUp,
   Crosshair,
+  Download,
+  Film,
   Flashlight,
   FlipHorizontal2,
   FlipVertical2,
@@ -12,17 +14,23 @@ import {
   ImagePlus,
   Loader2,
   Lock,
+  MapPin,
   Move,
   RotateCcw,
   RotateCw,
+  Scan,
   SlidersHorizontal,
   Sparkles,
+  Square,
   SwitchCamera,
   Trash2,
+  Type,
   Unlock,
   Zap,
 } from "lucide-react";
 import type { CameraQualityPreset, CameraZoomRange } from "@/hooks/useCamera";
+import type { TimelapseIntervalSec } from "@/hooks/useTimelapse";
+import { isPerspectiveModified } from "@/lib/perspective";
 import type {
   BlendMode,
   FilterMode,
@@ -46,13 +54,25 @@ interface HostControlsProps {
   cameraZoom: number;
   cameraQuality: CameraQualityPreset;
   strobeHz: number;
+  perspectiveEditMode: boolean;
+  anchorEditMode: boolean;
+  timelapseSupported: boolean;
+  timelapseRecording: boolean;
+  timelapseFrames: number;
+  timelapseInterval: TimelapseIntervalSec;
+  timelapseReady: boolean;
   onChangeStrobe: (hz: number) => void;
   onPickFile: (file: File) => void;
+  onOpenTextModal: () => void;
   onClearImage: () => void;
   onUpdateTransform: (
     updater: (prev: OverlayTransform) => OverlayTransform
   ) => void;
   onResetTransform: () => void;
+  onTogglePerspectiveMode: () => void;
+  onResetPerspective: () => void;
+  onToggleAnchorMode: () => void;
+  onClearAnchors: () => void;
   onChangeFilter: (mode: FilterMode) => void;
   onChangeEdgeThreshold: (value: number) => void;
   onToggleInvertEdge: () => void;
@@ -63,6 +83,9 @@ interface HostControlsProps {
   onToggleFocusLock: () => void;
   onChangeCameraZoom: (zoom: number) => void;
   onChangeCameraQuality: (preset: CameraQualityPreset) => void;
+  onChangeTimelapseInterval: (sec: TimelapseIntervalSec) => void;
+  onToggleTimelapse: () => void;
+  onDownloadTimelapse: () => void;
 }
 
 type TabId = "align" | "filter" | "style";
@@ -98,6 +121,7 @@ const COLOR_SWATCHES: { hex: string | null; label: string; bg: string }[] = [
 ];
 
 const STROBE_OPTIONS = [0, 0.5, 1, 2];
+const TIMELAPSE_INTERVALS: TimelapseIntervalSec[] = [1, 2, 5];
 
 function hapticTap(ms = 12): void {
   if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
@@ -125,11 +149,23 @@ export const HostControls = memo(function HostControls({
   cameraZoom,
   cameraQuality,
   strobeHz,
+  perspectiveEditMode,
+  anchorEditMode,
+  timelapseSupported,
+  timelapseRecording,
+  timelapseFrames,
+  timelapseInterval,
+  timelapseReady,
   onChangeStrobe,
   onPickFile,
+  onOpenTextModal,
   onClearImage,
   onUpdateTransform,
   onResetTransform,
+  onTogglePerspectiveMode,
+  onResetPerspective,
+  onToggleAnchorMode,
+  onClearAnchors,
   onChangeFilter,
   onChangeEdgeThreshold,
   onToggleInvertEdge,
@@ -140,6 +176,9 @@ export const HostControls = memo(function HostControls({
   onToggleFocusLock,
   onChangeCameraZoom,
   onChangeCameraQuality,
+  onChangeTimelapseInterval,
+  onToggleTimelapse,
+  onDownloadTimelapse,
 }: HostControlsProps) {
   const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<TabId>("align");
@@ -147,6 +186,8 @@ export const HostControls = memo(function HostControls({
 
   const locked = transform.locked;
   const currentBlend: BlendMode = transform.blendMode ?? "normal";
+  const hasWarp = isPerspectiveModified(transform.perspective);
+  const anchorCount = transform.anchors?.length ?? 0;
 
   const nudge = (dx: number, dy: number) => {
     if (locked) return;
@@ -183,7 +224,7 @@ export const HostControls = memo(function HostControls({
                 [
                   { id: "align", label: "Align", icon: Move },
                   { id: "filter", label: "Line Art", icon: Sparkles },
-                  { id: "style", label: "Cam & Ink", icon: SlidersHorizontal },
+                  { id: "style", label: "Cam & Rec", icon: SlidersHorizontal },
                 ] as const
               ).map(({ id, label, icon: Icon }) => (
                 <button
@@ -207,7 +248,7 @@ export const HostControls = memo(function HostControls({
                 {locked && (
                   <div className="flex items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-400/10 px-3 py-1.5 text-[11px] text-amber-200">
                     <Lock className="h-3.5 w-3.5 shrink-0" />
-                    Overlay is locked. Tap Unlock below to move, scale, or rotate.
+                    Overlay is locked. Tap Unlock below to move, scale, or warp.
                   </div>
                 )}
 
@@ -362,6 +403,68 @@ export const HostControls = memo(function HostControls({
                     >
                       <RotateCcw className="h-4 w-4" />
                     </button>
+                  </div>
+                </div>
+
+                {/* Pro Alignment Tools: 4-Corner Perspective Warp & Wall Anchor Pins */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      disabled={locked || !hasImage}
+                      onClick={onTogglePerspectiveMode}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-semibold transition disabled:opacity-35 ${
+                        perspectiveEditMode
+                          ? "border-cyan-300/70 bg-cyan-400/25 text-cyan-100"
+                          : hasWarp
+                          ? "border-cyan-400/35 bg-cyan-400/10 text-cyan-200"
+                          : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      }`}
+                    >
+                      <Scan className="h-3.5 w-3.5" />
+                      {perspectiveEditMode ? "Done Warp" : "4-Corner Warp"}
+                    </button>
+                    {hasWarp && !locked && (
+                      <button
+                        type="button"
+                        onClick={onResetPerspective}
+                        title="Reset perspective warp"
+                        className="flex w-8 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 hover:bg-white/15"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={onToggleAnchorMode}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl border py-2 text-[11px] font-semibold transition ${
+                        anchorEditMode
+                          ? "border-amber-300/70 bg-amber-400/25 text-amber-100"
+                          : anchorCount > 0
+                          ? "border-amber-400/35 bg-amber-400/10 text-amber-200"
+                          : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                      }`}
+                    >
+                      <MapPin className="h-3.5 w-3.5" />
+                      {anchorEditMode
+                        ? `Done (${anchorCount})`
+                        : anchorCount > 0
+                        ? `Pins (${anchorCount})`
+                        : "Wall Pins"}
+                    </button>
+                    {anchorCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={onClearAnchors}
+                        title="Clear wall pins"
+                        className="flex w-8 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-slate-300 hover:bg-white/15"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -573,7 +676,7 @@ export const HostControls = memo(function HostControls({
                   </div>
                 )}
 
-                {/* Stream Quality Preset + Focus/Exposure Lock */}
+                {/* Stream Quality Preset */}
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] text-slate-400">Stream</span>
                   <div className="flex gap-1">
@@ -614,6 +717,68 @@ export const HostControls = memo(function HostControls({
                       ? "AF / Exposure Locked (Tap to Unlock)"
                       : "Lock Camera Focus & Exposure"}
                   </button>
+                )}
+
+                {/* Clean-Camera Drawing Time-Lapse Recorder */}
+                {timelapseSupported && (
+                  <div className="rounded-2xl border border-white/10 bg-black/35 p-2.5">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                        <Film className="h-3.5 w-3.5 text-rose-400" />
+                        Drawing Time-Lapse
+                      </span>
+                      <div className="flex gap-1">
+                        {TIMELAPSE_INTERVALS.map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            disabled={timelapseRecording}
+                            onClick={() => onChangeTimelapseInterval(sec)}
+                            className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] transition disabled:opacity-45 ${
+                              timelapseInterval === sec
+                                ? "bg-rose-400/25 text-rose-200 ring-1 ring-rose-300/40"
+                                : "bg-white/5 text-slate-400"
+                            }`}
+                          >
+                            {sec}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onToggleTimelapse}
+                        className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-semibold transition active:scale-95 ${
+                          timelapseRecording
+                            ? "bg-rose-500 text-white"
+                            : "bg-white/10 text-slate-100 hover:bg-white/15"
+                        }`}
+                      >
+                        {timelapseRecording ? (
+                          <>
+                            <Square className="h-3 w-3 fill-current" />
+                            Stop ({timelapseFrames}f)
+                          </>
+                        ) : (
+                          <>
+                            <span className="h-2 w-2 rounded-full bg-rose-400" />
+                            Record Clean Feed
+                          </>
+                        )}
+                      </button>
+                      {timelapseReady && !timelapseRecording && (
+                        <button
+                          type="button"
+                          onClick={onDownloadTimelapse}
+                          className="flex items-center gap-1 rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-300 active:scale-95"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Save
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 <div className="flex items-center justify-between gap-2">
@@ -658,10 +823,20 @@ export const HostControls = memo(function HostControls({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="flex h-11 items-center gap-1.5 rounded-2xl bg-white/10 px-3 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
+            className="flex h-11 items-center gap-1.5 rounded-2xl bg-white/10 px-2.5 text-xs font-semibold text-white transition hover:bg-white/20 active:scale-95"
           >
             <ImagePlus className="h-4 w-4 text-cyan-300" />
-            <span>{hasImage ? "Image" : "Upload"}</span>
+            <span>{hasImage ? "Img" : "Upload"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenTextModal}
+            aria-label="Create text to trace"
+            title="Text to Trace generator"
+            className="flex h-11 w-10 items-center justify-center rounded-2xl bg-white/8 text-cyan-200 transition hover:bg-white/15 active:scale-95"
+          >
+            <Type className="h-4 w-4" />
           </button>
 
           <button
@@ -684,7 +859,7 @@ export const HostControls = memo(function HostControls({
             ) : (
               <>
                 <Unlock className="h-4 w-4" />
-                Lock Image
+                Lock
               </>
             )}
           </button>
@@ -694,7 +869,7 @@ export const HostControls = memo(function HostControls({
             onClick={onFlipCamera}
             aria-label="Switch camera"
             title="Switch rear/front camera"
-            className="flex h-11 w-11 items-center justify-center rounded-2xl bg-white/8 text-slate-200 transition hover:bg-white/15 active:scale-95"
+            className="flex h-11 w-10 items-center justify-center rounded-2xl bg-white/8 text-slate-200 transition hover:bg-white/15 active:scale-95"
           >
             <SwitchCamera className="h-4 w-4" />
           </button>
@@ -705,7 +880,7 @@ export const HostControls = memo(function HostControls({
               onClick={onToggleTorch}
               aria-label="Toggle flashlight"
               title="Flashlight"
-              className={`flex h-11 w-11 items-center justify-center rounded-2xl transition active:scale-95 ${
+              className={`flex h-11 w-10 items-center justify-center rounded-2xl transition active:scale-95 ${
                 torchOn
                   ? "bg-amber-300 text-slate-950"
                   : "bg-white/8 text-slate-200 hover:bg-white/15"
@@ -719,12 +894,15 @@ export const HostControls = memo(function HostControls({
             type="button"
             onClick={() => setExpanded((v) => !v)}
             aria-label={expanded ? "Collapse controls" : "Expand controls"}
-            className={`flex h-11 w-11 items-center justify-center rounded-2xl transition active:scale-95 ${
+            className={`relative flex h-11 w-10 items-center justify-center rounded-2xl transition active:scale-95 ${
               expanded
                 ? "bg-white/20 text-white"
                 : "bg-white/8 text-slate-200 hover:bg-white/15"
             }`}
           >
+            {timelapseRecording && (
+              <span className="absolute right-1.5 top-1.5 h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+            )}
             {expanded ? (
               <ChevronDown className="h-4 w-4" />
             ) : (
@@ -736,4 +914,5 @@ export const HostControls = memo(function HostControls({
     </div>
   );
 });
+
 
