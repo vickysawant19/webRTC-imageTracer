@@ -81,9 +81,9 @@ input[type="range"].tracer-slider::-moz-range-thumb {
 }
 
 .glass-panel {
-  background: var(--panel);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(11, 15, 23, 0.88);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid var(--border);
 }
 
@@ -95,8 +95,31 @@ input[type="range"].tracer-slider::-moz-range-thumb {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
+/* On short landscape mobile screens, shift control docks to the right side so artwork height stays unobstructed */
+@media (orientation: landscape) and (max-height: 560px) {
+  .dock-container {
+    inset: auto 0 0 auto !important;
+    top: 3.25rem;
+    right: max(0.75rem, env(safe-area-inset-right));
+    bottom: max(0.5rem, env(safe-area-inset-bottom));
+    left: auto !important;
+    align-items: flex-end !important;
+    justify-content: flex-end !important;
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  .dock-card {
+    max-width: 310px !important;
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto !important;
+  }
+}
+
 .no-select {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+

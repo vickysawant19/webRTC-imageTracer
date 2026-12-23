@@ -6,6 +6,10 @@ export const metadata: Metadata = {
   description:
     "Dual-mobile WebRTC image tracing app. Mount one phone as a Still Host with a locked image overlay and trace effortlessly using a second hand-held Trace Client.",
   manifest: "/manifest.json",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/icon.svg",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

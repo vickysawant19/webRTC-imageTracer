@@ -3,8 +3,17 @@
   "short_name": "TraceLink",
   "description": "Dual-mobile WebRTC camera lucida for tracing images on walls or paper.",
   "start_url": "/",
-  "display": "fullscreen",
+  "display": "standalone",
   "orientation": "any",
   "background_color": "#07090d",
-  "theme_color": "#07090d"
+  "theme_color": "#07090d",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }
+

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="100%" stop-color="#07090d"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="36" y="36" width="440" height="440" rx="84" fill="none" stroke="url(#accent)" stroke-opacity="0.28" stroke-width="6"/>
+  <!-- Corner registration brackets -->
+  <path d="M126 196V138C126 131.373 131.373 126 138 126H196" fill="none" stroke="#22d3ee" stroke-width="22" stroke-linecap="round"/>
+  <path d="M316 126H374C380.627 126 386 131.373 386 138V196" fill="none" stroke="#22d3ee" stroke-width="22" stroke-linecap="round"/>
+  <path d="M386 316V374C386 380.627 380.627 386 374 386H316" fill="none" stroke="#34d399" stroke-width="22" stroke-linecap="round"/>
+  <path d="M196 386H138C131.373 386 126 380.627 126 374V316" fill="none" stroke="#34d399" stroke-width="22" stroke-linecap="round"/>
+  <!-- Scanline & center crosshair -->
+  <line x1="112" y1="256" x2="400" y2="256" stroke="url(#accent)" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="34" fill="#07090d" stroke="#22d3ee" stroke-width="14"/>
+  <circle cx="256" cy="256" r="10" fill="#34d399"/>
+</svg>

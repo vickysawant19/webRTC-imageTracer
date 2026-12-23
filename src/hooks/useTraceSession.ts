@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ConnectionStats,
   ConnectionStatus,
   DEFAULT_OVERLAY_TRANSFORM,
   DataMessage,
+  HostCapabilitiesState,
   ImageChunkAssembler,
   OverlayTransform,
+  RemoteCommandAction,
   ResolvedTransport,
   Role,
   SignalingMode,
@@ -35,6 +38,7 @@ interface UseTraceSessionOptions {
   roomCode: string;
   preferredMode?: SignalingMode;
   localStream?: MediaStream | null;
+  onRemoteCommand?: (cmd: { action: RemoteCommandAction; dx?: number; dy?: number }) => void;
 }
 
 export function useTraceSession({
@@ -42,6 +46,7 @@ export function useTraceSession({
   roomCode,
   preferredMode = "auto",
   localStream = null,
+  onRemoteCommand,
 }: UseTraceSessionOptions) {
   const [status, setStatus] = useState<ConnectionStatus>("idle");
   const [statusDetail, setStatusDetail] = useState<string>("");
@@ -49,6 +54,7 @@ export function useTraceSession({
   const [lanInfo, setLanInfo] = useState<LanInfo | null>(null);
   const [peerCount, setPeerCount] = useState(0);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
+  const [connectionStats, setConnectionStats] = useState<ConnectionStats | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [cameraAspect, setCameraAspect] = useState<number | null>(null);
 
@@ -56,6 +62,7 @@ export function useTraceSession({
     DEFAULT_OVERLAY_TRANSFORM
   );
   const [remoteImage, setRemoteImage] = useState<SyncedImage | null>(null);
+  const [hostStatus, setHostStatus] = useState<HostCapabilitiesState | null>(null);
   const [transferProgress, setTransferProgress] = useState<number | null>(null);
 
   const transportRef = useRef<TraceTransport | null>(null);
@@ -63,13 +70,19 @@ export function useTraceSession({
   const localStreamRef = useRef<MediaStream | null>(localStream);
   const hostTransformRef = useRef<OverlayTransform>(DEFAULT_OVERLAY_TRANSFORM);
   const hostImageRef = useRef<SyncedImage | null>(null);
+  const hostStatusRef = useRef<HostCapabilitiesState | null>(null);
   const hostCameraMetaRef = useRef<{
     width: number;
     height: number;
     facing: "environment" | "user";
   } | null>(null);
+  const onRemoteCommandRef = useRef(onRemoteCommand);
   const lastTransformSendRef = useRef(0);
   const trailingTransformTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    onRemoteCommandRef.current = onRemoteCommand;
+  }, [onRemoteCommand]);
 
   useEffect(() => {
     localStreamRef.current = localStream;
@@ -86,6 +99,12 @@ export function useTraceSession({
     if (hostCameraMetaRef.current) {
       t.send(
         { type: "camera-meta", ...hostCameraMetaRef.current },
+        peerId
+      );
+    }
+    if (hostStatusRef.current) {
+      t.send(
+        { type: "host-status", state: hostStatusRef.current },
         peerId
       );
     }
@@ -174,10 +193,21 @@ export function useTraceSession({
             void sendFullHostSync(peerId);
             return;
           }
+          if (msg.type === "remote-cmd" && role === "host") {
+            onRemoteCommandRef.current?.({
+              action: msg.action,
+              dx: msg.dx,
+              dy: msg.dy,
+            });
+            return;
+          }
           if (role === "client") {
             switch (msg.type) {
               case "transform":
                 setRemoteTransform(msg.state);
+                break;
+              case "host-status":
+                setHostStatus(msg.state);
                 break;
               case "camera-meta":
                 if (msg.width > 0 && msg.height > 0) {
@@ -232,15 +262,18 @@ export function useTraceSession({
 
     void boot();
 
-    const latencyTimer = window.setInterval(() => {
-      if (transportRef.current) {
-        setLatencyMs(transportRef.current.getLatencyMs());
-      }
-    }, 2000);
+    const statsTimer = window.setInterval(() => {
+      const t = transportRef.current;
+      if (!t) return;
+      setLatencyMs(t.getLatencyMs());
+      void t.getStats().then((s) => {
+        if (!cancelled) setConnectionStats(s);
+      });
+    }, 2500);
 
     return () => {
       cancelled = true;
-      window.clearInterval(latencyTimer);
+      window.clearInterval(statsTimer);
       if (trailingTransformTimerRef.current !== null) {
         window.clearTimeout(trailingTransformTimerRef.current);
         trailingTransformTimerRef.current = null;
@@ -249,6 +282,7 @@ export function useTraceSession({
       transportRef.current = null;
       setRemoteStream(null);
       setPeerCount(0);
+      setConnectionStats(null);
     };
   }, [preferredMode, role, roomCode, sendFullHostSync]);
 
@@ -322,6 +356,18 @@ export function useTraceSession({
     []
   );
 
+  const broadcastHostStatus = useCallback((state: HostCapabilitiesState) => {
+    hostStatusRef.current = state;
+    transportRef.current?.send({ type: "host-status", state });
+  }, []);
+
+  const sendRemoteCommand = useCallback(
+    (action: RemoteCommandAction, dx?: number, dy?: number) => {
+      return transportRef.current?.send({ type: "remote-cmd", action, dx, dy }) ?? false;
+    },
+    []
+  );
+
   const requestSync = useCallback(() => {
     transportRef.current?.send({ type: "request-sync" });
   }, []);
@@ -333,14 +379,19 @@ export function useTraceSession({
     lanInfo,
     peerCount,
     latencyMs,
+    connectionStats,
     remoteStream,
     cameraAspect,
     remoteTransform,
     remoteImage,
+    hostStatus,
     transferProgress,
     broadcastTransform,
     broadcastImage,
     broadcastCameraMeta,
+    broadcastHostStatus,
+    sendRemoteCommand,
     requestSync,
   };
 }
+

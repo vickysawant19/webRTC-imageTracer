@@ -2,7 +2,14 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertCircle, Camera, ImagePlus, QrCode, RefreshCw } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  History,
+  ImagePlus,
+  QrCode,
+  RefreshCw,
+} from "lucide-react";
 import { CameraStage } from "@/components/CameraStage";
 import { HostControls } from "@/components/HostControls";
 import { PairingModal } from "@/components/PairingModal";
@@ -11,15 +18,46 @@ import { useCamera } from "@/hooks/useCamera";
 import { useTouchGestures, type GestureDelta } from "@/hooks/useTouchGestures";
 import { useTraceSession, type SyncedImage } from "@/hooks/useTraceSession";
 import { useWakeLock } from "@/hooks/useWakeLock";
-import { applyTraceFilter, fileToNormalizedDataUrl } from "@/lib/imageFilters";
+import {
+  applyTraceFilter,
+  clearFilterCache,
+  fileToNormalizedDataUrl,
+} from "@/lib/imageFilters";
 import {
   DEFAULT_OVERLAY_TRANSFORM,
   type FilterMode,
+  type GridMode,
   type OverlayTransform,
+  type RemoteCommandAction,
   type SignalingMode,
   generateRoomCode,
   normalizeRoomCode,
 } from "@/lib/protocol";
+import {
+  clearHostSession,
+  loadHostSession,
+  saveHostSession,
+  type SavedHostSession,
+} from "@/lib/sessionStore";
+
+const GRID_CYCLE: GridMode[] = ["off", "3x3", "8x8", "cross"];
+const FILTER_CYCLE: FilterMode[] = [
+  "original",
+  "sketch-dark",
+  "edge-cyan",
+  "edge-white",
+];
+const SNAP_ANGLES = [-180, -90, 0, 90, 180];
+
+function hapticPulse(ms = 10): void {
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function HostWorkspace() {
   const router = useRouter();
@@ -36,19 +74,14 @@ function HostWorkspace() {
     if (!roomCode) {
       const code = generateRoomCode(6);
       setRoomCode(code);
-      router.replace(`/host?room=${code}${urlMode !== "auto" ? `&mode=${urlMode}` : ""}`);
+      router.replace(
+        `/host?room=${code}${urlMode !== "auto" ? `&mode=${urlMode}` : ""}`
+      );
     }
   }, [roomCode, router, urlMode]);
 
   const camera = useCamera(true);
   const wake = useWakeLock(true);
-
-  const session = useTraceSession({
-    role: "host",
-    roomCode,
-    preferredMode: urlMode,
-    localStream: camera.stream,
-  });
 
   const [transform, setTransform] = useState<OverlayTransform>(
     DEFAULT_OVERLAY_TRANSFORM
@@ -56,14 +89,78 @@ function HostWorkspace() {
   const transformRef = useRef<OverlayTransform>(DEFAULT_OVERLAY_TRANSFORM);
   const [rawImage, setRawImage] = useState<SyncedImage | null>(null);
   const [processedImage, setProcessedImage] = useState<SyncedImage | null>(null);
+  const [savedSession, setSavedSession] = useState<SavedHostSession | null>(null);
   const [edgeThreshold, setEdgeThreshold] = useState(38);
   const [invertEdge, setInvertEdge] = useState(false);
+  const [lineColor, setLineColor] = useState<string | null>(null);
+  const [lineThickness, setLineThickness] = useState<1 | 2 | 3>(1);
   const [isFiltering, setIsFiltering] = useState(false);
   const [strobeHz, setStrobeHz] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
+
   const filterJobRef = useRef(0);
+  const stageSizeRef = useRef<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const rawRotRef = useRef<number>(0);
+  const lastSnappedAngleRef = useRef<number | null>(null);
+
+  // Refs for stable remote-command dispatch without re-creating session
+  const remoteHandlerRef = useRef<
+    (cmd: { action: RemoteCommandAction; dx?: number; dy?: number }) => void
+  >(() => {});
+
+  const session = useTraceSession({
+    role: "host",
+    roomCode,
+    preferredMode: urlMode,
+    localStream: camera.stream,
+    onRemoteCommand: useCallback(
+      (cmd: { action: RemoteCommandAction; dx?: number; dy?: number }) => {
+        remoteHandlerRef.current(cmd);
+      },
+      []
+    ),
+  });
+
+  const {
+    broadcastTransform,
+    broadcastImage,
+    broadcastCameraMeta,
+    broadcastHostStatus,
+  } = session;
+
+  // Load any previously saved session from IndexedDB for 1-tap resume
+  useEffect(() => {
+    let active = true;
+    void loadHostSession().then((saved) => {
+      if (active && saved?.rawImage?.dataUrl) {
+        setSavedSession(saved);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Broadcast camera capability state to Trace Client(s) whenever torch/focus changes
+  useEffect(() => {
+    broadcastHostStatus({
+      torchSupported: camera.torchSupported,
+      torchOn: camera.torchOn,
+      focusSupported: camera.focusSupported,
+      focusLocked: camera.focusLocked,
+    });
+  }, [
+    broadcastHostStatus,
+    camera.focusLocked,
+    camera.focusSupported,
+    camera.torchOn,
+    camera.torchSupported,
+  ]);
 
   // Automatically close pairing modal once a client connects
   const prevPeersRef = useRef(0);
@@ -74,6 +171,23 @@ function HostWorkspace() {
     prevPeersRef.current = session.peerCount;
   }, [session.peerCount]);
 
+  // Debounced auto-save to IndexedDB whenever Host image or alignment changes
+  useEffect(() => {
+    if (!rawImage) return;
+    const timer = window.setTimeout(() => {
+      void saveHostSession({
+        rawImage,
+        transform,
+        edgeThreshold,
+        invertEdge,
+        lineColor,
+        lineThickness,
+        savedAt: Date.now(),
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [edgeThreshold, invertEdge, lineColor, lineThickness, rawImage, transform]);
+
   // Keep transform synced to Trace Client(s) without side effects inside state updater
   const updateTransform = useCallback(
     (updater: (prev: OverlayTransform) => OverlayTransform) => {
@@ -81,28 +195,33 @@ function HostWorkspace() {
       if (next === transformRef.current) return;
       transformRef.current = next;
       setTransform(next);
-      session.broadcastTransform(next);
+      broadcastTransform(next);
     },
-    [session]
+    [broadcastTransform]
   );
 
-  // Run image filter whenever rawImage / filterMode / threshold / invert changes
+  // Run image filter whenever rawImage / filterMode / threshold / invert / color / thickness changes
   const runFilterAndSync = useCallback(
     async (
       source: SyncedImage,
       mode: FilterMode,
       threshold: number,
-      invert: boolean
+      invert: boolean,
+      color: string | null,
+      thickness: 1 | 2 | 3
     ) => {
       const jobId = ++filterJobRef.current;
       if (mode === "original") {
         setProcessedImage(source);
-        await session.broadcastImage(source);
+        await broadcastImage(source);
         return;
       }
       setIsFiltering(true);
       try {
-        const out = await applyTraceFilter(source.dataUrl, mode, threshold, invert);
+        const out = await applyTraceFilter(source.dataUrl, mode, threshold, invert, {
+          lineColor: color,
+          thickness,
+        });
         if (filterJobRef.current !== jobId) return;
         const result: SyncedImage = {
           dataUrl: out.dataUrl,
@@ -111,7 +230,7 @@ function HostWorkspace() {
           name: source.name,
         };
         setProcessedImage(result);
-        await session.broadcastImage(result);
+        await broadcastImage(result);
       } catch (err) {
         if (filterJobRef.current === jobId) {
           setUiError(
@@ -124,10 +243,10 @@ function HostWorkspace() {
         }
       }
     },
-    [session]
+    [broadcastImage]
   );
 
-  // Debounce edge threshold slider recalculations
+  // Debounce edge threshold slider recalculations (fast thanks to cached Sobel magnitudes!)
   const edgeTimerRef = useRef<number | null>(null);
   const handleEdgeThreshold = useCallback(
     (value: number) => {
@@ -141,11 +260,20 @@ function HostWorkspace() {
           rawImage,
           transform.filterMode,
           value,
-          invertEdge
+          invertEdge,
+          lineColor,
+          lineThickness
         );
-      }, 160);
+      }, 90);
     },
-    [invertEdge, rawImage, runFilterAndSync, transform.filterMode]
+    [
+      invertEdge,
+      lineColor,
+      lineThickness,
+      rawImage,
+      runFilterAndSync,
+      transform.filterMode,
+    ]
   );
 
   const handleToggleInvertEdge = useCallback(() => {
@@ -156,25 +284,99 @@ function HostWorkspace() {
         rawImage,
         transform.filterMode,
         edgeThreshold,
-        next
+        next,
+        lineColor,
+        lineThickness
       );
     }
-  }, [edgeThreshold, invertEdge, rawImage, runFilterAndSync, transform.filterMode]);
+  }, [
+    edgeThreshold,
+    invertEdge,
+    lineColor,
+    lineThickness,
+    rawImage,
+    runFilterAndSync,
+    transform.filterMode,
+  ]);
 
   const handleChangeFilter = useCallback(
     (mode: FilterMode) => {
       updateTransform((prev) => ({ ...prev, filterMode: mode }));
       if (rawImage) {
-        void runFilterAndSync(rawImage, mode, edgeThreshold, invertEdge);
+        void runFilterAndSync(
+          rawImage,
+          mode,
+          edgeThreshold,
+          invertEdge,
+          lineColor,
+          lineThickness
+        );
       }
     },
-    [edgeThreshold, invertEdge, rawImage, runFilterAndSync, updateTransform]
+    [
+      edgeThreshold,
+      invertEdge,
+      lineColor,
+      lineThickness,
+      rawImage,
+      runFilterAndSync,
+      updateTransform,
+    ]
+  );
+
+  const handleChangeLineColor = useCallback(
+    (hex: string | null) => {
+      setLineColor(hex);
+      if (rawImage && transform.filterMode !== "original") {
+        void runFilterAndSync(
+          rawImage,
+          transform.filterMode,
+          edgeThreshold,
+          invertEdge,
+          hex,
+          lineThickness
+        );
+      }
+    },
+    [
+      edgeThreshold,
+      invertEdge,
+      lineThickness,
+      rawImage,
+      runFilterAndSync,
+      transform.filterMode,
+    ]
+  );
+
+  const handleChangeLineThickness = useCallback(
+    (thickness: 1 | 2 | 3) => {
+      setLineThickness(thickness);
+      if (rawImage && transform.filterMode !== "original") {
+        void runFilterAndSync(
+          rawImage,
+          transform.filterMode,
+          edgeThreshold,
+          invertEdge,
+          lineColor,
+          thickness
+        );
+      }
+    },
+    [
+      edgeThreshold,
+      invertEdge,
+      lineColor,
+      rawImage,
+      runFilterAndSync,
+      transform.filterMode,
+    ]
   );
 
   const handlePickFile = useCallback(
     async (file: File) => {
       setUiError(null);
       try {
+        clearFilterCache();
         const normalized = await fileToNormalizedDataUrl(file);
         const source: SyncedImage = {
           dataUrl: normalized.dataUrl,
@@ -182,12 +384,15 @@ function HostWorkspace() {
           height: normalized.height,
           name: normalized.name,
         };
+        setSavedSession(null);
         setRawImage(source);
         await runFilterAndSync(
           source,
-          transform.filterMode,
+          transformRef.current.filterMode,
           edgeThreshold,
-          invertEdge
+          invertEdge,
+          lineColor,
+          lineThickness
         );
       } catch (err) {
         setUiError(
@@ -195,14 +400,42 @@ function HostWorkspace() {
         );
       }
     },
-    [edgeThreshold, invertEdge, runFilterAndSync, transform.filterMode]
+    [edgeThreshold, invertEdge, lineColor, lineThickness, runFilterAndSync]
   );
 
+  const handleResumeSession = useCallback(async () => {
+    if (!savedSession) return;
+    const restoredTransform: OverlayTransform = {
+      ...DEFAULT_OVERLAY_TRANSFORM,
+      ...savedSession.transform,
+    };
+    transformRef.current = restoredTransform;
+    setTransform(restoredTransform);
+    broadcastTransform(restoredTransform);
+    setEdgeThreshold(savedSession.edgeThreshold);
+    setInvertEdge(savedSession.invertEdge);
+    setLineColor(savedSession.lineColor ?? null);
+    setLineThickness(savedSession.lineThickness ?? 1);
+    setRawImage(savedSession.rawImage);
+    setSavedSession(null);
+    await runFilterAndSync(
+      savedSession.rawImage,
+      restoredTransform.filterMode,
+      savedSession.edgeThreshold,
+      savedSession.invertEdge,
+      savedSession.lineColor ?? null,
+      savedSession.lineThickness ?? 1
+    );
+  }, [broadcastTransform, runFilterAndSync, savedSession]);
+
   const handleClearImage = useCallback(() => {
+    clearFilterCache();
     setRawImage(null);
     setProcessedImage(null);
-    void session.broadcastImage(null);
-  }, [session]);
+    setSavedSession(null);
+    void clearHostSession();
+    void broadcastImage(null);
+  }, [broadcastImage]);
 
   const handleResetTransform = useCallback(() => {
     updateTransform((prev) => ({
@@ -211,21 +444,92 @@ function HostWorkspace() {
       filterMode: prev.filterMode,
       grid: prev.grid,
       opacity: prev.opacity,
+      blendMode: prev.blendMode,
     }));
   }, [updateTransform]);
+
+  // Wire up remote commands sent from Trace Client (Phone 2)
+  useEffect(() => {
+    remoteHandlerRef.current = (cmd) => {
+      if (cmd.action === "toggle-torch") {
+        void camera.toggleTorch();
+      } else if (cmd.action === "toggle-focus") {
+        void camera.toggleFocusLock();
+      } else if (cmd.action === "cycle-grid") {
+        updateTransform((prev) => {
+          const idx = GRID_CYCLE.indexOf(prev.grid);
+          return { ...prev, grid: GRID_CYCLE[(idx + 1) % GRID_CYCLE.length] };
+        });
+      } else if (cmd.action === "cycle-filter") {
+        const idx = FILTER_CYCLE.indexOf(transformRef.current.filterMode);
+        const nextFilter = FILTER_CYCLE[(idx + 1) % FILTER_CYCLE.length];
+        handleChangeFilter(nextFilter);
+      } else if (cmd.action === "nudge" && !transformRef.current.locked) {
+        updateTransform((prev) => ({
+          ...prev,
+          x: Math.max(-1.2, Math.min(1.2, prev.x + (cmd.dx ?? 0))),
+          y: Math.max(-1.2, Math.min(1.2, prev.y + (cmd.dy ?? 0))),
+        }));
+      }
+    };
+  }, [camera, handleChangeFilter, updateTransform]);
+
+  // Support clipboard paste & drag-and-drop image upload on Host
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            void handlePickFile(file);
+            break;
+          }
+        }
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [handlePickFile]);
+
+  const handleStageResize = useCallback((size: { width: number; height: number }) => {
+    stageSizeRef.current = size;
+  }, []);
 
   const handleGesture = useCallback(
     (delta: GestureDelta) => {
       updateTransform((prev) => {
         if (prev.locked) return prev;
+        const normW = stageSizeRef.current.width > 0 ? stageSizeRef.current.width : delta.width;
+        const normH = stageSizeRef.current.height > 0 ? stageSizeRef.current.height : delta.height;
         const nextScale = Math.max(0.15, Math.min(5, prev.scale * delta.scaleFactor));
-        let nextRot = prev.rotation + delta.dRotationDeg;
-        if (nextRot > 180) nextRot -= 360;
-        if (nextRot < -180) nextRot += 360;
+
+        // Magnetic snap to cardinal angles (0°, ±90°, ±180°) with haptic feedback
+        let nextRot = prev.rotation;
+        if (delta.dRotationDeg !== 0) {
+          rawRotRef.current += delta.dRotationDeg;
+          if (rawRotRef.current > 180) rawRotRef.current -= 360;
+          if (rawRotRef.current < -180) rawRotRef.current += 360;
+          const snapped = SNAP_ANGLES.find(
+            (a) => Math.abs(rawRotRef.current - a) <= 3
+          );
+          if (snapped !== undefined) {
+            nextRot = snapped === -180 ? 180 : snapped;
+            if (lastSnappedAngleRef.current !== nextRot) {
+              lastSnappedAngleRef.current = nextRot;
+              hapticPulse(10);
+            }
+          } else {
+            lastSnappedAngleRef.current = null;
+            nextRot = rawRotRef.current;
+          }
+        }
+
         return {
           ...prev,
-          x: Math.max(-1.2, Math.min(1.2, prev.x + delta.dx / delta.width)),
-          y: Math.max(-1.2, Math.min(1.2, prev.y + delta.dy / delta.height)),
+          x: Math.max(-1.2, Math.min(1.2, prev.x + delta.dx / normW)),
+          y: Math.max(-1.2, Math.min(1.2, prev.y + delta.dy / normH)),
           scale: nextScale,
           rotation: nextRot,
         };
@@ -234,22 +538,51 @@ function HostWorkspace() {
     [updateTransform]
   );
 
+  const handleGestureStart = useCallback(() => {
+    rawRotRef.current = transformRef.current.rotation;
+    lastSnappedAngleRef.current = null;
+    setIsDragging(true);
+  }, []);
+
+  const handleGestureEnd = useCallback(() => {
+    setIsDragging(false);
+  }, []);
+
   const gestureHandlers = useTouchGestures({
     disabled: transform.locked || !processedImage,
     allowRotate: true,
     onGesture: handleGesture,
-    onGestureStart: () => setIsDragging(true),
-    onGestureEnd: () => setIsDragging(false),
+    onGestureStart: handleGestureStart,
+    onGestureEnd: handleGestureEnd,
   });
 
-  const handleRegenerateCode = () => {
+  const handleRegenerateCode = useCallback(() => {
     const next = generateRoomCode(6);
     setRoomCode(next);
-    router.replace(`/host?room=${next}${urlMode !== "auto" ? `&mode=${urlMode}` : ""}`);
-  };
+    router.replace(
+      `/host?room=${next}${urlMode !== "auto" ? `&mode=${urlMode}` : ""}`
+    );
+  }, [router, urlMode]);
+
+  const handleVideoDimensions = useCallback(
+    (w: number, h: number) => {
+      broadcastCameraMeta(w, h, camera.facing);
+    },
+    [broadcastCameraMeta, camera.facing]
+  );
 
   return (
-    <main className="relative h-dvh w-full overflow-hidden bg-black">
+    <main
+      className="relative h-dvh w-full overflow-hidden bg-black"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const file = e.dataTransfer.files?.[0];
+        if (file && file.type.startsWith("image/")) {
+          void handlePickFile(file);
+        }
+      }}
+    >
       <StatusHeader
         role="host"
         roomCode={roomCode || "------"}
@@ -257,6 +590,7 @@ function HostWorkspace() {
         transport={session.activeTransport}
         peerCount={session.peerCount}
         latencyMs={session.latencyMs}
+        connectionStats={session.connectionStats}
         locked={transform.locked}
         wakeActive={wake.wakeActive}
         wakeSupported={wake.wakeSupported}
@@ -266,6 +600,15 @@ function HostWorkspace() {
         onToggleFullscreen={() => void wake.toggleFullscreen()}
         onOpenPairing={() => setPairingOpen(true)}
       />
+
+      {/* Live transform HUD badge shown while pinching/rotating/dragging */}
+      {isDragging && processedImage && !transform.locked && (
+        <div className="pointer-events-none fixed left-1/2 top-16 z-30 -translate-x-1/2">
+          <div className="glass-panel rounded-full border border-cyan-400/35 px-3 py-1 font-mono text-[11px] font-semibold text-cyan-200 shadow-lg">
+            {Math.round(transform.scale * 100)}% · {Math.round(transform.rotation)}°
+          </div>
+        </div>
+      )}
 
       {/* Quick floating pair pill when nobody is connected yet */}
       {session.peerCount === 0 && !pairingOpen && roomCode && (
@@ -279,14 +622,24 @@ function HostWorkspace() {
         </button>
       )}
 
-      {/* Non-blocking upload prompt when camera is live but no image selected */}
+      {/* Non-blocking upload / resume prompt when camera is live but no image selected */}
       {camera.stream && !processedImage && !uiError && (
-        <div className="pointer-events-none fixed inset-x-0 top-1/2 z-10 flex -translate-y-1/2 justify-center px-6">
+        <div className="pointer-events-none fixed inset-x-0 top-1/2 z-10 flex -translate-y-1/2 flex-col items-center gap-2.5 px-6">
           <div className="glass-panel rounded-2xl px-4 py-3 text-center text-xs text-slate-300 shadow-xl">
             <ImagePlus className="mx-auto mb-1.5 h-5 w-5 text-cyan-300" />
             Tap <strong className="text-white">Upload</strong> below to add an
             image to trace
           </div>
+          {savedSession && (
+            <button
+              type="button"
+              onClick={() => void handleResumeSession()}
+              className="glass-panel pointer-events-auto flex items-center gap-2 rounded-full border border-emerald-400/40 bg-emerald-950/60 px-4 py-2 text-xs font-semibold text-emerald-200 shadow-xl transition hover:bg-emerald-900/70 active:scale-95"
+            >
+              <History className="h-3.5 w-3.5" />
+              Resume &ldquo;{savedSession.rawImage.name.slice(0, 18)}&rdquo;
+            </button>
+          )}
         </div>
       )}
 
@@ -320,9 +673,8 @@ function HostWorkspace() {
         strobeHz={strobeHz}
         gestureHandlers={gestureHandlers}
         showOutlineHint={isDragging}
-        onVideoDimensions={(w, h) =>
-          session.broadcastCameraMeta(w, h, camera.facing)
-        }
+        onVideoDimensions={handleVideoDimensions}
+        onStageResize={handleStageResize}
         emptyState={
           <div className="glass-panel max-w-xs rounded-3xl p-5 text-center">
             <Camera className="mx-auto mb-2 h-8 w-8 text-cyan-300" />
@@ -362,9 +714,16 @@ function HostWorkspace() {
         transform={transform}
         edgeThreshold={edgeThreshold}
         invertEdge={invertEdge}
+        lineColor={lineColor}
+        lineThickness={lineThickness}
         isFiltering={isFiltering}
         torchSupported={camera.torchSupported}
         torchOn={camera.torchOn}
+        focusSupported={camera.focusSupported}
+        focusLocked={camera.focusLocked}
+        zoomRange={camera.zoomRange}
+        cameraZoom={camera.cameraZoom}
+        cameraQuality={camera.quality}
         strobeHz={strobeHz}
         onChangeStrobe={setStrobeHz}
         onPickFile={(f) => void handlePickFile(f)}
@@ -374,8 +733,13 @@ function HostWorkspace() {
         onChangeFilter={handleChangeFilter}
         onChangeEdgeThreshold={handleEdgeThreshold}
         onToggleInvertEdge={handleToggleInvertEdge}
+        onChangeLineColor={handleChangeLineColor}
+        onChangeLineThickness={handleChangeLineThickness}
         onFlipCamera={() => void camera.flipCamera()}
         onToggleTorch={() => void camera.toggleTorch()}
+        onToggleFocusLock={() => void camera.toggleFocusLock()}
+        onChangeCameraZoom={(z) => void camera.setCameraZoom(z)}
+        onChangeCameraQuality={(q) => void camera.setQuality(q)}
       />
 
       <PairingModal
@@ -404,3 +768,4 @@ export default function HostPage() {
     </Suspense>
   );
 }
+

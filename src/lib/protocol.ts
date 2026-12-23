@@ -4,6 +4,7 @@ export type Role = "host" | "client";
 
 export type GridMode = "off" | "3x3" | "8x8" | "cross";
 export type FilterMode = "original" | "sketch-dark" | "edge-cyan" | "edge-white";
+export type BlendMode = "normal" | "multiply" | "screen";
 
 export interface OverlayTransform {
   /** Normalized horizontal offset relative to Camera Frame Stage width (-1..1) */
@@ -24,6 +25,8 @@ export interface OverlayTransform {
   grid: GridMode;
   /** Filter currently applied to the transmitted image */
   filterMode: FilterMode;
+  /** CSS blend mode for compositing overlay over live camera */
+  blendMode?: BlendMode;
 }
 
 export const DEFAULT_OVERLAY_TRANSFORM: OverlayTransform = {
@@ -37,6 +40,7 @@ export const DEFAULT_OVERLAY_TRANSFORM: OverlayTransform = {
   locked: false,
   grid: "3x3",
   filterMode: "original",
+  blendMode: "normal",
 };
 
 export interface ImageMeta {
@@ -49,10 +53,34 @@ export interface ImageMeta {
   byteLength: number;
 }
 
+export interface HostCapabilitiesState {
+  torchSupported: boolean;
+  torchOn: boolean;
+  focusSupported: boolean;
+  focusLocked: boolean;
+}
+
+export type RemoteCommandAction =
+  | "toggle-torch"
+  | "toggle-focus"
+  | "cycle-grid"
+  | "cycle-filter"
+  | "nudge";
+
+export interface ConnectionStats {
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  bitrateKbps: number | null;
+  candidateType: string | null;
+}
+
 export type DataMessage =
   | { type: "hello"; role: Role; app: "tracelink-v1" }
   | { type: "transform"; state: OverlayTransform; ts: number }
   | { type: "camera-meta"; width: number; height: number; facing: "environment" | "user" }
+  | { type: "host-status"; state: HostCapabilitiesState }
+  | { type: "remote-cmd"; action: RemoteCommandAction; dx?: number; dy?: number }
   | { type: "image-start"; meta: ImageMeta }
   | { type: "image-chunk"; id: string; index: number; data: string }
   | { type: "image-complete"; id: string }
@@ -105,7 +133,7 @@ export function splitDataUrlIntoChunks(
 ): { meta: ImageMeta; chunks: string[] } {
   const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const mimeMatch = dataUrl.match(/^data:([^;,]+)/);
-  const mimeType = mimeMatch ? mimeMatch[1] : "image/png";
+  const mimeType = mimeMatch ? mimeMatch[1] : "image/webp";
   const chunks: string[] = [];
   for (let i = 0; i < dataUrl.length; i += CHUNK_SIZE) {
     chunks.push(dataUrl.slice(i, i + CHUNK_SIZE));
@@ -216,6 +244,85 @@ export async function preferHighResolutionSender(pc: RTCPeerConnection): Promise
   }
 }
 
+export async function extractWebRtcStats(
+  pc: RTCPeerConnection,
+  role: Role,
+  prevSample?: { bytes: number; ts: number }
+): Promise<{ stats: ConnectionStats; nextSample?: { bytes: number; ts: number } } | null> {
+  try {
+    const report = await pc.getStats();
+    let width: number | null = null;
+    let height: number | null = null;
+    let fps: number | null = null;
+    let bytes = 0;
+    let ts = 0;
+    let candidateType: string | null = null;
+
+    const targetRtpType = role === "host" ? "outbound-rtp" : "inbound-rtp";
+    const localCandidates = new Map<string, string>();
+    let selectedLocalCandidateId: string | null = null;
+
+    report.forEach((stat) => {
+      const rec = stat as Record<string, unknown>;
+      if (rec.type === targetRtpType && rec.kind === "video") {
+        if (typeof rec.frameWidth === "number" && rec.frameWidth > 0) {
+          width = rec.frameWidth;
+        }
+        if (typeof rec.frameHeight === "number" && rec.frameHeight > 0) {
+          height = rec.frameHeight;
+        }
+        if (typeof rec.framesPerSecond === "number") {
+          fps = Math.round(rec.framesPerSecond);
+        }
+        const byteVal = role === "host" ? rec.bytesSent : rec.bytesReceived;
+        if (typeof byteVal === "number") {
+          bytes = byteVal;
+          ts = typeof rec.timestamp === "number" ? rec.timestamp : Date.now();
+        }
+      } else if (rec.type === "local-candidate" && typeof rec.id === "string") {
+        if (typeof rec.candidateType === "string") {
+          localCandidates.set(rec.id, rec.candidateType);
+        }
+      } else if (
+        rec.type === "candidate-pair" &&
+        (rec.selected === true || rec.state === "succeeded") &&
+        typeof rec.localCandidateId === "string"
+      ) {
+        if (!selectedLocalCandidateId || rec.selected === true) {
+          selectedLocalCandidateId = rec.localCandidateId;
+        }
+      }
+    });
+
+    if (selectedLocalCandidateId) {
+      const rawType = localCandidates.get(selectedLocalCandidateId);
+      if (rawType === "host") candidateType = "LAN Direct";
+      else if (rawType === "srflx" || rawType === "prflx") candidateType = "P2P Direct";
+      else if (rawType === "relay") candidateType = "TURN Relay";
+    }
+
+    let bitrateKbps: number | null = null;
+    let nextSample: { bytes: number; ts: number } | undefined;
+    if (bytes > 0 && ts > 0) {
+      nextSample = { bytes, ts };
+      if (prevSample && ts > prevSample.ts && bytes >= prevSample.bytes) {
+        const dtSec = (ts - prevSample.ts) / 1000;
+        if (dtSec > 0.2) {
+          bitrateKbps = Math.round(((bytes - prevSample.bytes) * 8) / dtSec / 1000);
+        }
+      }
+    }
+
+    return {
+      stats: { width, height, fps, bitrateKbps, candidateType },
+      nextSample,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function peerIdForRoom(roomCode: string): string {
   return `tracelink-host-${normalizeRoomCode(roomCode)}`;
 }
+

@@ -1,7 +1,7 @@
 "use client";
 
 import type React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { GridMode, OverlayTransform } from "@/lib/protocol";
 
 export interface ViewerTransform {
@@ -37,13 +37,15 @@ interface CameraStageProps {
   };
   /** Notify parent when actual video stream dimensions become known */
   onVideoDimensions?: (width: number, height: number) => void;
+  /** Notify parent of rendered aspect-locked stage size for 1:1 drag normalization */
+  onStageResize?: (size: { width: number; height: number }) => void;
   /** Show subtle guide outline when unlocked and user is dragging */
   showOutlineHint?: boolean;
   /** Placeholder content when no stream is active yet */
   emptyState?: React.ReactNode;
 }
 
-function AlignmentGrid({ mode }: { mode: GridMode }) {
+const AlignmentGrid = memo(function AlignmentGrid({ mode }: { mode: GridMode }) {
   if (mode === "off") return null;
 
   if (mode === "cross") {
@@ -77,9 +79,9 @@ function AlignmentGrid({ mode }: { mode: GridMode }) {
       ))}
     </div>
   );
-}
+});
 
-export function CameraStage({
+export const CameraStage = memo(function CameraStage({
   stream,
   mirrored = false,
   overlaySrc,
@@ -92,6 +94,7 @@ export function CameraStage({
   viewerTransform,
   gestureHandlers,
   onVideoDimensions,
+  onStageResize,
   showOutlineHint = false,
   emptyState,
 }: CameraStageProps) {
@@ -149,6 +152,12 @@ export function CameraStage({
     return { width, height: width / effectiveAspect };
   }, [boxSize.height, boxSize.width, effectiveAspect]);
 
+  useEffect(() => {
+    if (stageSize.width > 0 && stageSize.height > 0) {
+      onStageResize?.(stageSize);
+    }
+  }, [onStageResize, stageSize]);
+
   // Fit overlay image base dimensions relative to the Camera Frame Stage so scale=1 is identical on any phone
   const overlayBaseSize = useMemo(() => {
     if (stageSize.width <= 0 || stageSize.height <= 0) {
@@ -188,6 +197,8 @@ export function CameraStage({
   }px) translate(-50%, -50%) rotate(${transform.rotation}deg) scale(${
     transform.scale * (transform.flipX ? -1 : 1)
   }, ${transform.scale * (transform.flipY ? -1 : 1)})`;
+
+  const blendMode = transform.blendMode ?? "normal";
 
   return (
     <div
@@ -246,6 +257,7 @@ export function CameraStage({
               style={{
                 animationDuration:
                   strobeDurationSec > 0 ? `${strobeDurationSec}s` : undefined,
+                mixBlendMode: blendMode,
               }}
             >
               <div
@@ -290,4 +302,5 @@ export function CameraStage({
       </div>
     </div>
   );
-}
+});
+

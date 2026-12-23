@@ -1,7 +1,9 @@
 import {
+  ConnectionStats,
   ConnectionStatus,
   DataMessage,
   Role,
+  extractWebRtcStats,
   getRtcConfiguration,
   preferHighResolutionSender,
 } from "./protocol";
@@ -21,6 +23,7 @@ export interface TraceTransport {
   send(msg: DataMessage, peerId?: string): boolean;
   sendChunked(messages: DataMessage[], onProgress?: (fraction: number) => void): Promise<void>;
   getLatencyMs(): number | null;
+  getStats(): Promise<ConnectionStats | null>;
   destroy(): void;
 }
 
@@ -47,6 +50,7 @@ export class LocalWsTransport implements TraceTransport {
   private pingTimer: number | null = null;
   private latencyMs: number | null = null;
   private hostId: string | null = null;
+  private prevStatsSample: { bytes: number; ts: number } | undefined;
 
   constructor(
     private readonly roomCode: string,
@@ -59,6 +63,15 @@ export class LocalWsTransport implements TraceTransport {
 
   getLatencyMs(): number | null {
     return this.latencyMs;
+  }
+
+  async getStats(): Promise<ConnectionStats | null> {
+    const first = this.peers.values().next().value;
+    if (!first) return null;
+    const res = await extractWebRtcStats(first.pc, this.role, this.prevStatsSample);
+    if (!res) return null;
+    if (res.nextSample) this.prevStatsSample = res.nextSample;
+    return res.stats;
   }
 
   async start(): Promise<void> {
@@ -294,11 +307,9 @@ export class LocalWsTransport implements TraceTransport {
     dc.onopen = () => {
       if (this.destroyed) return;
       this.send({ type: "hello", role: this.role, app: "tracelink-v1" }, entry.peerId);
-      if (this.role === "client") {
-        this.send({ type: "request-sync" }, entry.peerId);
-      }
       this.callbacks.onStatus("connected", "Live via Local LAN");
       this.updatePeerCount();
+      // Host pushes full state once via onPeerReady (avoids duplicate sync transfer)
       this.callbacks.onPeerReady?.(entry.peerId);
     };
 

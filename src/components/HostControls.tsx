@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Flashlight,
   FlipHorizontal2,
   FlipVertical2,
@@ -21,16 +22,29 @@ import {
   Unlock,
   Zap,
 } from "lucide-react";
-import type { FilterMode, GridMode, OverlayTransform } from "@/lib/protocol";
+import type { CameraQualityPreset, CameraZoomRange } from "@/hooks/useCamera";
+import type {
+  BlendMode,
+  FilterMode,
+  GridMode,
+  OverlayTransform,
+} from "@/lib/protocol";
 
 interface HostControlsProps {
   hasImage: boolean;
   transform: OverlayTransform;
   edgeThreshold: number;
   invertEdge: boolean;
+  lineColor: string | null;
+  lineThickness: 1 | 2 | 3;
   isFiltering: boolean;
   torchSupported: boolean;
   torchOn: boolean;
+  focusSupported: boolean;
+  focusLocked: boolean;
+  zoomRange: CameraZoomRange | null;
+  cameraZoom: number;
+  cameraQuality: CameraQualityPreset;
   strobeHz: number;
   onChangeStrobe: (hz: number) => void;
   onPickFile: (file: File) => void;
@@ -42,8 +56,13 @@ interface HostControlsProps {
   onChangeFilter: (mode: FilterMode) => void;
   onChangeEdgeThreshold: (value: number) => void;
   onToggleInvertEdge: () => void;
+  onChangeLineColor: (hex: string | null) => void;
+  onChangeLineThickness: (thickness: 1 | 2 | 3) => void;
   onFlipCamera: () => void;
   onToggleTorch: () => void;
+  onToggleFocusLock: () => void;
+  onChangeCameraZoom: (zoom: number) => void;
+  onChangeCameraQuality: (preset: CameraQualityPreset) => void;
 }
 
 type TabId = "align" | "filter" | "style";
@@ -62,16 +81,49 @@ const FILTER_OPTIONS: { id: FilterMode; label: string; desc: string }[] = [
   { id: "edge-white", label: "White Line", desc: "High contrast" },
 ];
 
+const BLEND_OPTIONS: { id: BlendMode; label: string }[] = [
+  { id: "normal", label: "Normal" },
+  { id: "multiply", label: "Multiply" },
+  { id: "screen", label: "Screen" },
+];
+
+const COLOR_SWATCHES: { hex: string | null; label: string; bg: string }[] = [
+  { hex: null, label: "Auto", bg: "linear-gradient(135deg,#0c0e14 50%,#22e8ff 50%)" },
+  { hex: "#0c0e14", label: "Ink", bg: "#0c0e14" },
+  { hex: "#22e8ff", label: "Cyan", bg: "#22e8ff" },
+  { hex: "#ffffff", label: "White", bg: "#ffffff" },
+  { hex: "#f472b6", label: "Pink", bg: "#f472b6" },
+  { hex: "#facc15", label: "Yellow", bg: "#facc15" },
+  { hex: "#fb7185", label: "Red", bg: "#fb7185" },
+];
+
 const STROBE_OPTIONS = [0, 0.5, 1, 2];
 
-export function HostControls({
+function hapticTap(ms = 12): void {
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export const HostControls = memo(function HostControls({
   hasImage,
   transform,
   edgeThreshold,
   invertEdge,
+  lineColor,
+  lineThickness,
   isFiltering,
   torchSupported,
   torchOn,
+  focusSupported,
+  focusLocked,
+  zoomRange,
+  cameraZoom,
+  cameraQuality,
   strobeHz,
   onChangeStrobe,
   onPickFile,
@@ -81,14 +133,20 @@ export function HostControls({
   onChangeFilter,
   onChangeEdgeThreshold,
   onToggleInvertEdge,
+  onChangeLineColor,
+  onChangeLineThickness,
   onFlipCamera,
   onToggleTorch,
+  onToggleFocusLock,
+  onChangeCameraZoom,
+  onChangeCameraQuality,
 }: HostControlsProps) {
   const [expanded, setExpanded] = useState(false);
   const [tab, setTab] = useState<TabId>("align");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const locked = transform.locked;
+  const currentBlend: BlendMode = transform.blendMode ?? "normal";
 
   const nudge = (dx: number, dy: number) => {
     if (locked) return;
@@ -100,7 +158,7 @@ export function HostControls({
   };
 
   return (
-    <div className="safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center px-3">
+    <div className="dock-container safe-bottom pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center px-3">
       <input
         ref={fileInputRef}
         type="file"
@@ -115,17 +173,17 @@ export function HostControls({
         }}
       />
 
-      <div className="glass-panel pointer-events-auto w-full max-w-md overflow-hidden rounded-3xl shadow-2xl">
+      <div className="dock-card glass-panel pointer-events-auto w-full max-w-md overflow-hidden rounded-3xl shadow-2xl">
         {/* Expanded Drawer Content */}
         {expanded && (
-          <div className="border-b border-white/10 px-4 pb-4 pt-3">
+          <div className="max-h-[58dvh] overflow-y-auto border-b border-white/10 px-4 pb-4 pt-3">
             {/* Tabs */}
             <div className="mb-3 grid grid-cols-3 gap-1 rounded-2xl bg-black/40 p-1">
               {(
                 [
                   { id: "align", label: "Align", icon: Move },
                   { id: "filter", label: "Line Art", icon: Sparkles },
-                  { id: "style", label: "Opacity", icon: SlidersHorizontal },
+                  { id: "style", label: "Cam & Ink", icon: SlidersHorizontal },
                 ] as const
               ).map(({ id, label, icon: Icon }) => (
                 <button
@@ -361,7 +419,55 @@ export function HostControls({
                 </div>
 
                 {transform.filterMode !== "original" && (
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
+                    {/* Custom Ink Color Swatches */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">Ink Color</span>
+                      <div className="flex items-center gap-1.5">
+                        {COLOR_SWATCHES.map((swatch) => {
+                          const active = lineColor === swatch.hex;
+                          return (
+                            <button
+                              key={swatch.label}
+                              type="button"
+                              disabled={!hasImage}
+                              title={swatch.label}
+                              aria-label={`Line color ${swatch.label}`}
+                              onClick={() => onChangeLineColor(swatch.hex)}
+                              className={`h-6 w-6 rounded-full border transition active:scale-90 ${
+                                active
+                                  ? "scale-110 border-white ring-2 ring-cyan-400/70"
+                                  : "border-white/25 opacity-80 hover:opacity-100"
+                              }`}
+                              style={{ background: swatch.bg }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Line Thickness Selector */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">Thickness</span>
+                      <div className="flex gap-1">
+                        {([1, 2, 3] as const).map((level) => (
+                          <button
+                            key={level}
+                            type="button"
+                            disabled={!hasImage}
+                            onClick={() => onChangeLineThickness(level)}
+                            className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                              lineThickness === level
+                                ? "bg-cyan-400/25 text-cyan-200 ring-1 ring-cyan-300/40"
+                                : "bg-white/5 text-slate-300 hover:bg-white/10"
+                            }`}
+                          >
+                            {level === 1 ? "Fine" : level === 2 ? "Med" : "Bold"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div>
                       <div className="mb-0.5 flex justify-between text-[11px] text-slate-300">
                         <span>Edge Sensitivity</span>
@@ -423,6 +529,93 @@ export function HostControls({
                   />
                 </div>
 
+                {/* Blend Mode */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">Blend</span>
+                  <div className="flex gap-1">
+                    {BLEND_OPTIONS.map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateTransform((prev) => ({ ...prev, blendMode: b.id }))
+                        }
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                          currentBlend === b.id
+                            ? "bg-cyan-400/25 text-cyan-200 ring-1 ring-cyan-300/40"
+                            : "bg-white/5 text-slate-300 hover:bg-white/10"
+                        }`}
+                      >
+                        {b.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Hardware Optical Zoom (if device supports it) */}
+                {zoomRange && (
+                  <div>
+                    <div className="mb-0.5 flex justify-between text-[11px] text-slate-300">
+                      <span>Lens Zoom (Optical)</span>
+                      <span className="font-mono text-cyan-300">
+                        {cameraZoom.toFixed(1)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={zoomRange.min}
+                      max={zoomRange.max}
+                      step={zoomRange.step}
+                      value={cameraZoom}
+                      onChange={(e) => onChangeCameraZoom(Number(e.target.value))}
+                      className="tracer-slider w-full"
+                    />
+                  </div>
+                )}
+
+                {/* Stream Quality Preset + Focus/Exposure Lock */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">Stream</span>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        { id: "sharp", label: "Sharp 1080p" },
+                        { id: "smooth", label: "Smooth 720p" },
+                      ] as const
+                    ).map((q) => (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => onChangeCameraQuality(q.id)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                          cameraQuality === q.id
+                            ? "bg-cyan-400/25 text-cyan-200 ring-1 ring-cyan-300/40"
+                            : "bg-white/5 text-slate-300 hover:bg-white/10"
+                        }`}
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {focusSupported && (
+                  <button
+                    type="button"
+                    onClick={onToggleFocusLock}
+                    className={`flex w-full items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition ${
+                      focusLocked
+                        ? "border-amber-300/50 bg-amber-400/20 text-amber-100"
+                        : "border-white/10 bg-white/5 text-slate-200 hover:bg-white/10"
+                    }`}
+                  >
+                    <Crosshair className="h-3.5 w-3.5" />
+                    {focusLocked
+                      ? "AF / Exposure Locked (Tap to Unlock)"
+                      : "Lock Camera Focus & Exposure"}
+                  </button>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
                     <Zap className="h-3.5 w-3.5" /> Local Blink
@@ -473,9 +666,10 @@ export function HostControls({
 
           <button
             type="button"
-            onClick={() =>
-              onUpdateTransform((prev) => ({ ...prev, locked: !prev.locked }))
-            }
+            onClick={() => {
+              hapticTap(15);
+              onUpdateTransform((prev) => ({ ...prev, locked: !prev.locked }));
+            }}
             className={`flex h-11 flex-1 items-center justify-center gap-1.5 rounded-2xl text-xs font-bold tracking-wide transition active:scale-95 ${
               locked
                 ? "bg-amber-400 text-slate-950 shadow-[0_0_20px_rgba(251,191,36,0.35)]"
@@ -541,4 +735,5 @@ export function HostControls({
       </div>
     </div>
   );
-}
+});
+

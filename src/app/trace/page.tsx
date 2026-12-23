@@ -9,9 +9,32 @@ import { StatusHeader } from "@/components/StatusHeader";
 import { useTouchGestures, type GestureDelta } from "@/hooks/useTouchGestures";
 import { useTraceSession } from "@/hooks/useTraceSession";
 import { useWakeLock } from "@/hooks/useWakeLock";
-import { type SignalingMode, normalizeRoomCode } from "@/lib/protocol";
+import {
+  type RemoteCommandAction,
+  type SignalingMode,
+  normalizeRoomCode,
+} from "@/lib/protocol";
 
 const STROBE_CYCLE = [0, 0.5, 1, 2];
+
+function clampViewer(
+  x: number,
+  y: number,
+  scale: number,
+  width: number,
+  height: number
+): ViewerTransform {
+  if (scale <= 1.01) {
+    return { x: 0, y: 0, scale: 1 };
+  }
+  const maxOffsetX = (width * (scale - 1)) / 2;
+  const maxOffsetY = (height * (scale - 1)) / 2;
+  return {
+    scale,
+    x: Math.max(-maxOffsetX, Math.min(maxOffsetX, x)),
+    y: Math.max(-maxOffsetY, Math.min(maxOffsetY, y)),
+  };
+}
 
 function TraceWorkspace() {
   const router = useRouter();
@@ -46,52 +69,86 @@ function TraceWorkspace() {
     }
   }, [hasCustomOpacity, session.remoteTransform.opacity]);
 
+  // Pinch-around-focal-point zoom + smooth pan
   const handleViewerGesture = useCallback((delta: GestureDelta) => {
     setViewer((prev) => {
       const nextScale = Math.max(1, Math.min(6, prev.scale * delta.scaleFactor));
       if (nextScale <= 1.01) {
         return { x: 0, y: 0, scale: 1 };
       }
-      const maxOffsetX = (delta.width * (nextScale - 1)) / 2;
-      const maxOffsetY = (delta.height * (nextScale - 1)) / 2;
-      return {
-        scale: nextScale,
-        x: Math.max(-maxOffsetX, Math.min(maxOffsetX, prev.x + delta.dx)),
-        y: Math.max(-maxOffsetY, Math.min(maxOffsetY, prev.y + delta.dy)),
-      };
+      const ratio = nextScale / prev.scale;
+      const nextX = (prev.x - delta.focalX) * ratio + delta.focalX + delta.dx;
+      const nextY = (prev.y - delta.focalY) * ratio + delta.focalY + delta.dy;
+      return clampViewer(nextX, nextY, nextScale, delta.width, delta.height);
     });
   }, []);
+
+  // Double-tap anywhere to toggle 1.0x <-> 2.5x anchored around the tap point
+  const handleDoubleTap = useCallback(
+    (point: { focalX: number; focalY: number; width: number; height: number }) => {
+      setViewer((prev) => {
+        if (prev.scale > 1.05) {
+          return { x: 0, y: 0, scale: 1 };
+        }
+        const targetScale = 2.5;
+        const nextX = -point.focalX * (targetScale - 1);
+        const nextY = -point.focalY * (targetScale - 1);
+        return clampViewer(nextX, nextY, targetScale, point.width, point.height);
+      });
+    },
+    []
+  );
 
   const gestureHandlers = useTouchGestures({
     disabled: false,
     allowRotate: false, // keep wall orientation faithful to host camera
     onGesture: handleViewerGesture,
+    onDoubleTap: handleDoubleTap,
   });
 
-  const handleZoomIn = () => {
+  const handleZoomIn = useCallback(() => {
     setViewer((prev) => ({
       ...prev,
       scale: Math.min(6, Math.round((prev.scale + 0.5) * 10) / 10),
     }));
-  };
+  }, []);
 
-  const handleZoomOut = () => {
+  const handleZoomOut = useCallback(() => {
     setViewer((prev) => {
       const nextScale = Math.max(1, Math.round((prev.scale - 0.5) * 10) / 10);
-      return nextScale <= 1.01 ? { x: 0, y: 0, scale: 1 } : { ...prev, scale: nextScale };
+      return nextScale <= 1.01
+        ? { x: 0, y: 0, scale: 1 }
+        : { ...prev, scale: nextScale };
     });
-  };
+  }, []);
 
-  const handleResetZoom = () => {
+  const handleResetZoom = useCallback(() => {
     setViewer({ x: 0, y: 0, scale: 1 });
-  };
+  }, []);
 
-  const handleCycleStrobe = () => {
+  const handleCycleStrobe = useCallback(() => {
     setStrobeHz((prev) => {
       const idx = STROBE_CYCLE.indexOf(prev);
       return STROBE_CYCLE[(idx + 1) % STROBE_CYCLE.length];
     });
-  };
+  }, []);
+
+  const handleChangeOpacity = useCallback((val: number) => {
+    setHasCustomOpacity(true);
+    setLocalOpacity(val);
+  }, []);
+
+  const handlePeekStart = useCallback(() => setPeeking(true), []);
+  const handlePeekEnd = useCallback(() => setPeeking(false), []);
+
+  const { sendRemoteCommand } = session;
+
+  const handleRemoteCommand = useCallback(
+    (action: RemoteCommandAction) => {
+      sendRemoteCommand(action);
+    },
+    [sendRemoteCommand]
+  );
 
   // Show quick join card if no room code in URL
   if (roomCode.length < 4) {
@@ -148,6 +205,7 @@ function TraceWorkspace() {
         transport={session.activeTransport}
         peerCount={session.peerCount}
         latencyMs={session.latencyMs}
+        connectionStats={session.connectionStats}
         locked={session.remoteTransform.locked}
         wakeActive={wake.wakeActive}
         wakeSupported={wake.wakeSupported}
@@ -198,20 +256,19 @@ function TraceWorkspace() {
 
       <ClientControls
         localOpacity={localOpacity}
-        onChangeOpacity={(val) => {
-          setHasCustomOpacity(true);
-          setLocalOpacity(val);
-        }}
+        onChangeOpacity={handleChangeOpacity}
         strobeHz={strobeHz}
         onCycleStrobe={handleCycleStrobe}
         peeking={peeking}
-        onPeekStart={() => setPeeking(true)}
-        onPeekEnd={() => setPeeking(false)}
+        onPeekStart={handlePeekStart}
+        onPeekEnd={handlePeekEnd}
         viewerScale={viewer.scale}
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetZoom={handleResetZoom}
-        onRequestSync={() => session.requestSync()}
+        onRequestSync={session.requestSync}
+        hostStatus={session.hostStatus}
+        onRemoteCommand={handleRemoteCommand}
       />
     </main>
   );
@@ -230,3 +287,4 @@ export default function TracePage() {
     </Suspense>
   );
 }
+
